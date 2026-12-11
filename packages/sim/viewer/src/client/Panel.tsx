@@ -1,6 +1,6 @@
 /** The Simulation page body. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ImageRunRecord, SimRunRecord, SpectrumRunRecord } from '@pulseos/sim-protocol'
+import type { ImageRunRecord, SimJob, SimRunRecord, SpectrumRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
 import { busiestSlice, cestMap, DARK, LIGHT, linePeak, mapDims, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
 import { defaultParams, paramChoices, phantomChoices, shownRun, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
@@ -54,6 +54,13 @@ function prepareCanvas(canvas: HTMLCanvasElement, width: number, height: number)
 
 const seconds = (ms: number | undefined) => (ms === undefined ? '?' : ms >= 1000 ? `${num(ms / 1000)} s` : `${Math.round(ms)} ms`)
 
+/** What a running job reports, e.g. ` · line 12/64`; the engine's message wins over the counts. */
+function progressDetail(progress: SimJob['progress']): string {
+  if (progress === null) return ''
+  const text = progress.message ?? (progress.total === null ? '' : `${progress.done}/${progress.total}`)
+  return text === '' ? '' : ` · ${text}`
+}
+
 /** Total time and the phases the engine reported, e.g. `0.85 s (graph 24 ms · simulate 601 ms · recon 1 ms)`. */
 function timingText(timing: Record<string, number>): string {
   const phases = ([['graphMs', 'graph'], ['simulateMs', 'simulate'], ['recoMs', 'recon']] as const)
@@ -85,6 +92,7 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
   const job = state?.jobs.find(j => j.state === 'running') ?? state?.jobs[0] ?? null
   const engineId = snap.pick.engine ?? state?.defaults.engine ?? ''
   const engine = state?.engines.find(e => e.id === engineId) ?? null
+  const jobEngine = job === null ? null : state?.engines.find(e => e.id === job.engine) ?? null
   const failure = state?.lastFailure !== null && state?.lastFailure !== undefined && state.lastFailure.afterRuns === state.runs.length && job === null
     ? state.lastFailure : null
 
@@ -98,15 +106,26 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
         </div>
       )}
       {job !== null && (
-        <div className={styles.progress} role="status" aria-label="Simulation progress">
+        <div className={styles.progress} role="status" aria-label="Simulation progress" {...(jobEngine?.status === 'setup' ? { 'data-pulseos-sim-setup': '' } : {})}>
           <span className={styles.spinner} aria-hidden="true" />
-          <span>
-            {job.state === 'queued' ? 'Queued' : engine?.status === 'starting' && job.progress === null ? `Starting ${job.engine}` : 'Simulating'} r{job.rev} · {job.phantom}
-            {job.progress !== null && job.progress.total !== null ? ` · ${job.progress.message ?? `${job.progress.done}/${job.progress.total}`}` : ''}
-            {state!.jobs.length > 1 ? ` (+${state!.jobs.length - 1} queued)` : ''}
-          </span>
-          <span className={styles.bar}><span style={{ width: `${job.progress?.total ? Math.round(100 * job.progress.done / job.progress.total) : 0}%` }} /></span>
+          {jobEngine?.status === 'setup' ? (
+            <span>
+              Setting up the {job.engine} engine (first run)… {jobEngine.setup?.step}
+              {state!.jobs.length > 1 ? ` (+${state!.jobs.length - 1} queued)` : ''}
+            </span>
+          ) : (
+            <span>
+              {job.state === 'queued' ? 'Queued' : jobEngine?.status === 'starting' && job.progress === null ? `Starting ${job.engine}` : 'Simulating'} r{job.rev} · {job.phantom}
+              {progressDetail(job.progress)}
+              {state!.jobs.length > 1 ? ` (+${state!.jobs.length - 1} queued)` : ''}
+            </span>
+          )}
+          {jobEngine?.status !== 'setup' && <span className={styles.bar}><span style={{ width: `${job.progress?.total ? Math.round(100 * job.progress.done / job.progress.total) : 0}%` }} /></span>}
+          {jobEngine?.status === 'setup' && <span className={styles.spacer} />}
           <button type="button" className={styles.plain} onClick={() => { void store.cancel() }}>Cancel</button>
+          {jobEngine?.status === 'setup' && jobEngine.setup !== null && jobEngine.setup.log.length > 0 && (
+            <pre className={`${styles.trace} ${styles.progressLog}`}>{jobEngine.setup.log.join('\n')}</pre>
+          )}
         </div>
       )}
       {engine?.status === 'unavailable' && (
@@ -145,7 +164,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
   const phantom = snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom
   const sets = paramChoices(state, phantom)
   const params = snap.pick.params ?? defaultParams(state, phantom, engineId) ?? ''
-  const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' ? styles.chg : styles.faintDot
+  const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' || engine?.status === 'setup' ? styles.chg : styles.faintDot
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Simulation toolbar">
       <label className={styles.chipBox}>
@@ -173,7 +192,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
           ))}
         </select>
       </label>
-      <label className={styles.chipBox} title={engine?.info ? `${engine.info.title} ${engine.info.engineVersion} · ${engine.info.device}${engine.info.gpu ? ` (${engine.info.gpu})` : ''} · ${engine.info.license}` : `${engineId}: ${engine?.status ?? 'unknown'} (starts on the first simulation)`}>
+      <label className={styles.chipBox} title={engine?.info ? `${engine.info.title} ${engine.info.engineVersion} · ${engine.info.device}${engine.info.gpu ? ` (${engine.info.gpu})` : ''} · ${engine.info.license}` : `${engineId}: ${engine?.status === 'setup' ? 'setting up (first run)' : engine?.status ?? 'unknown'} (starts on the first simulation)`}>
         <span className={`${styles.dot} ${dot}`} aria-label={`engine ${engine?.status ?? 'unknown'}`} />
         <select className={styles.select} aria-label="Engine" value={engineId} onChange={(e) => { store.setPick({ engine: e.target.value, phantom: null, params: null }) }}>
           {state.engines.map(e => <option key={e.id} value={e.id}>{e.id}{e.info ? ` ${e.info.device}` : ''}</option>)}
