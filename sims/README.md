@@ -22,7 +22,7 @@ To do the setup ahead of time, or to see its output as it runs:
 
 ```sh
 pnpm run sim:setup                   # mrzero and bmc, then the parameter library
-pnpm run sim:setup -- --engine bmc   # one engine
+pnpm run sim:setup --engine bmc      # one engine
 ```
 
 `uv` is the only prerequisite besides what `pnpm run bootstrap` already needs; if it is missing, the panel says how to install it. The setup log is `.pulseos-data/logs/sim-setup-<engine>.log`.
