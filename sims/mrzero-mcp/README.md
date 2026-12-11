@@ -76,7 +76,7 @@ Phantoms:
 
 ## Run
 
-**Docker** (what `ctx.pulseSim` runs by default):
+**Docker** (what `ctx.pulseSim` runs when Docker has this image):
 
 ```sh
 docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp
@@ -88,7 +88,7 @@ docker run -i --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=
 
 The image is about 7.5 GB: torch with CUDA 12.8 wheels on `python:3.12-slim`. Those wheels run on the CPU too (`-e MRZERO_DEVICE=cpu`, without `--gpus`).
 
-**Local** (no Docker):
+**Local** (no Docker; `ctx.pulseSim` does these steps itself on the first Simulate, or run `pnpm run sim:setup`):
 
 ```sh
 uv sync --project sims/mrzero-mcp

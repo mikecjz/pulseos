@@ -38,7 +38,7 @@ An MCP server (stdio) that simulates [pulseq-cest](https://pulseq-cest.github.io
 
 ## Run
 
-**Docker** (what `ctx.pulseSim` runs by default for the `bmc` engine):
+**Docker** (what `ctx.pulseSim` runs for the `bmc` engine when Docker has this image):
 
 ```sh
 docker build -t pulseos/bmc-mcp:dev sims/bmc-mcp
@@ -49,10 +49,11 @@ docker run -i --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=
 
 The image is about 525 MB (`python:3.12-slim`, numpy, pypulseq, BMCTool; no torch). It is CPU-only.
 
-**Local** (no Docker):
+**Local** (no Docker; `ctx.pulseSim` does these steps itself on the first Simulate, or run `pnpm run sim:setup`):
 
 ```sh
 uv sync --project sims/bmc-mcp
+sims/bmc-mcp/.venv/bin/bmc-mcp prepare-phantoms           # ~/.cache/bmc-mcp/phantoms
 sims/bmc-mcp/.venv/bin/bmc-mcp serve --out .pulseos-data/sim
 ```
 

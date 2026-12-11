@@ -58,13 +58,7 @@ pnpm run bootstrap
 
 ## Simulator (optional)
 
-The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. By default it is MRzero in Docker on GPU 0:
-
-```sh
-docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp
-```
-
-Without Docker or a GPU, see [sims/README.md](sims/README.md) for the `local` launcher and CPU settings. Everything else works without an engine; the page then shows it as unavailable.
+The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. Nothing to configure: open the Simulation tab and press Simulate. On a machine without Docker, the first run sets the engine up (a uv environment and the BrainWeb phantoms; minutes, needs network). `pnpm run sim:setup` does that ahead of time. On the lab GPU box, with the Docker image built (`docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp`), the engine runs in Docker on GPU 0. See [sims/README.md](sims/README.md).
 
 ## Run
 
