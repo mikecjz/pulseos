@@ -49,7 +49,7 @@ describe('dsh headless: build, simulate and explain the contrast in one turn', (
     scratch = await mkdtemp(join(tmpdir(), 'pulseos-sim-headless-'))
     const overlay = join(scratch, 'test.patch.yml')
     await writeFile(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
-      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    engines:\n      fake:\n        launcher: fake\n        fakeDelayMs: 1\n`)
+      + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    libraryBaseUrl: http://127.0.0.1:1\n    engines:\n      fake:\n        launcher: fake\n        fakeDelayMs: 1\n`)
     const child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'headless', '--patch', overlay, 'Build the GRE, simulate it and explain the contrast'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
       stdio: ['ignore', 'pipe', 'pipe'],

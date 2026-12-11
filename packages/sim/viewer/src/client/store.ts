@@ -195,9 +195,9 @@ export class SimStore {
     }
     if (this.disposed) return
     this.set({ state, status: 'ready', error: null })
-    // Progress is in memory on the host: poll while a job is queued or running, or an engine is starting.
+    // Progress is in memory on the host: poll while a job is queued or running, or an engine is starting or setting itself up.
     clearInterval(this.pollTimer)
-    if (state.jobs.length > 0 || state.engines.some(e => e.status === 'starting') || Date.now() < this.expectUntil) this.pollTimer = setInterval(() => { void this.refresh() }, 400)
+    if (state.jobs.length > 0 || state.engines.some(e => e.status === 'starting' || e.status === 'setup') || Date.now() < this.expectUntil) this.pollTimer = setInterval(() => { void this.refresh() }, 400)
   }
 
   /**

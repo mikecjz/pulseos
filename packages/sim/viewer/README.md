@@ -72,7 +72,7 @@ Below the plot a table lists the minimum and the `APT`, `NOE` and `MT` points. T
 
 **Follows the Sequence tab.** The revision picker's default option is `viewer (rN)`, the revision the Sequence tab shows, which differs from the latest when the user pins an older revision there. It reads `latest (rN)` until the Sequence tab has shown something. An explicit revision overrides it. The Sequence viewer publishes `{rev, seq}` per session through the client service `pulseosSeqShown` (`@pulseos/seq-protocol`: `ShownSequenceChannel`); it is the only writer, and the page, which injects the service optionally, only reads.
 
-**Params picker.** Lists the sets made for the chosen phantom first, then the single-entry sets. Sets whose upstream YAML is not synced are disabled with a title naming `pnpm run sim-library:sync`. Changing the phantom (or engine) resets the pick to that phantom's default. The result footer shows the set, and the run label does when it is not the phantom's default.
+**Params picker.** Lists the sets made for the chosen phantom first, then the single-entry sets. Sets whose upstream YAML is not downloaded yet stay selectable; their title says the first simulation downloads them. Changing the phantom (or engine) resets the pick to that phantom's default. The result footer shows the set, and the run label does when it is not the phantom's default.
 
 **Phantom picker.** An engine lists its phantoms only once it has started. Until then the picker offers the engine's default phantom and the phantoms already used.
 

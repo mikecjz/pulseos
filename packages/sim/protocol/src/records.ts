@@ -105,7 +105,8 @@ export function formatSimReference(rev: number, phantom: string, engine?: string
 }
 
 /** Engine connection state as `ctx.pulseSim` reports it. */
-export type EngineStatus = 'stopped' | 'starting' | 'ready' | 'unavailable'
+/** `setup`: the engine's first-run setup (environment, phantoms) is running; see {@link EngineState.setup}. */
+export type EngineStatus = 'stopped' | 'starting' | 'setup' | 'ready' | 'unavailable'
 
 /** Progress of a running simulation. */
 export interface Progress { done: number; total: number | null; message: string | null }
@@ -129,9 +130,12 @@ export interface SimJob {
 /** An engine and its connection state. */
 export interface EngineState {
   id: string
-  launcher: 'docker' | 'local' | 'fake'
+  /** What the last start chose; `auto` until the engine has started once. */
+  launcher: 'auto' | 'docker' | 'local' | 'fake'
   status: EngineStatus
   error: string | null
+  /** The running setup step and the tail of its output; non-null only while `status` is `setup`. */
+  setup: { step: string; log: string[] } | null
   info: import('./contract.ts').EngineInfo | null
   phantoms: import('./contract.ts').PhantomInfo[] | null
   /** Phantom used when a request for this engine names none. */

@@ -58,13 +58,7 @@ pnpm run bootstrap
 
 ## Simulator (optional)
 
-The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. By default it is MRzero in Docker on GPU 0:
-
-```sh
-docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp
-```
-
-Without Docker or a GPU, see [sims/README.md](sims/README.md) for the `local` launcher and CPU settings. Everything else works without an engine; the page then shows it as unavailable.
+The Simulation page and the `sim_*` tools run the sequence through a simulation engine: an MCP server that `ctx.pulseSim` starts on demand. Nothing to configure: open the Simulation tab and press Simulate. On a machine without Docker, the first run sets the engine up (a uv environment and the BrainWeb phantoms; minutes, needs network). `pnpm run sim:setup` does that ahead of time. On the lab GPU box, with the Docker image built (`docker build -t pulseos/mrzero-mcp:dev sims/mrzero-mcp`), the engine runs in Docker on GPU 0. See [sims/README.md](sims/README.md).
 
 ## Run
 
@@ -104,7 +98,7 @@ Scanner limits live in `profiles/scanner/<id>.json`. The default is `generic` (3
 
 ## Simulation parameter library
 
-A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. Download them with `pnpm run sim-library:sync` (into `.pulseos-data/sim-library/`). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
+A simulation names a parameter set, a map from tissue to a pulseq-cest YAML entry in `profiles/sim-library/`. Engines read the same YAML, so one library serves MRzero and Bloch-McConnell engines. Entries from the upstream [pulseq-cest-library](https://github.com/kherz/pulseq-cest-library) are pinned by sidecar but not committed, because upstream has no license. The first simulation that needs them downloads them into `.pulseos-data/sim-library/` (`pnpm run sim-library:sync` does it ahead of time). The Simulation panel simulates the revision the Sequence tab shows, with the set picked in its params picker (default per phantom: `brainweb-3t`, `tubes-3t`); every run records the set it used. See [profiles/sim-library/README.md](profiles/sim-library/README.md).
 
 ## License
 

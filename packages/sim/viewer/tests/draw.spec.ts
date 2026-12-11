@@ -47,7 +47,7 @@ const run = (id: string, rev: number, phantom = 'tubes') => ({ id, rev, phantom,
 describe('store helpers', () => {
   const state = {
     runs: [run('a', 1), run('b', 2, 'brainweb-axial')], lastFailure: null, jobs: [], revisions: [],
-    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial' }],
+    engines: [{ id: 'mrzero', launcher: 'docker', status: 'stopped', error: null, setup: null, info: null, phantoms: null, defaultPhantom: 'brainweb-axial' }],
     defaults: { engine: 'mrzero', phantom: 'brainweb-axial', params: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t' } }, paramSets: [],
   } as SimPanelState
 
