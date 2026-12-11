@@ -9,6 +9,7 @@ import {
   type EngineInfo, type EngineStatus, type PhantomInfo, type Progress, type SimulateArgs, type SimulateReply,
 } from '@pulseos/sim-protocol'
 import type { LaunchSpec } from './launch.ts'
+import type { SetupProgress } from './provision.ts'
 
 
 /** The engine could not be started or reached. */
@@ -29,16 +30,21 @@ const STDERR_TAIL = 4000
 export class EngineConnection {
   private live: Promise<Live> | undefined
   private idleTimer: ReturnType<typeof setTimeout> | undefined
+  /** Aborts the launch (and its setup) in flight; undefined once the process is being started. */
+  private launching: AbortController | undefined
   private busy = 0
   private stderr = ''
   status: EngineStatus = 'stopped'
   error: string | null = null
+  /** The running setup step; non-null only in status `setup`. */
+  setup: SetupProgress | null = null
   info: EngineInfo | null = null
   phantoms: PhantomInfo[] | null = null
 
   constructor(
     readonly id: string,
-    private readonly launch: () => Promise<LaunchSpec>,
+    /** Prepare and describe the process: first-run setup (reported through `onSetup`, stopped by `signal`), then its command. */
+    private readonly launch: (io: { signal: AbortSignal; onSetup: (progress: SetupProgress) => void }) => Promise<LaunchSpec>,
     private readonly options: { connectTimeoutMs: number; idleShutdownMs: number; onChange?: () => void },
   ) {}
 
@@ -55,14 +61,24 @@ export class EngineConnection {
 
   private async open(): Promise<Live> {
     this.set('starting', null)
+    const launching = new AbortController()
+    this.launching = launching
     let spec: LaunchSpec
     try {
-      spec = await this.launch()
+      spec = await this.launch({ signal: launching.signal, onSetup: (progress) => { this.setup = progress; this.set('setup', null) } })
     } catch (error) {
-      const message = `could not start the ${this.id} engine: ${(error as Error).message}`
+      this.launching = undefined
+      if (launching.signal.aborted) {
+        // Cancelled: not a failure of the engine.
+        this.set('stopped', null)
+        throw error
+      }
+      const message = error instanceof EngineUnavailableError ? error.message : `could not start the ${this.id} engine: ${(error as Error).message}`
       this.set('unavailable', message)
-      throw new EngineUnavailableError(message, { cause: error })
+      throw error instanceof EngineUnavailableError ? error : new EngineUnavailableError(message, { cause: error })
     }
+    this.launching = undefined
+    this.set('starting', null)
     const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env: spec.env, stderr: 'pipe' })
     this.stderr = ''
     transport.stderr?.on('data', (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-STDERR_TAIL) })
@@ -99,9 +115,15 @@ export class EngineConnection {
     return tail === '' ? '' : `\n${tail}`
   }
 
+  /** Stop the launch in flight, e.g. a first-run download the user cancelled; the engine goes back to `stopped`. */
+  cancelSetup(): void {
+    this.launching?.abort(new Error('cancelled'))
+  }
+
   private set(status: EngineStatus, error: string | null): void {
     this.status = status
     this.error = error
+    if (status !== 'setup') this.setup = null
     this.options.onChange?.()
   }
 
@@ -145,6 +167,7 @@ export class EngineConnection {
   /** Stop the engine process. */
   async close(reason: 'idle' | 'dispose' = 'dispose'): Promise<void> {
     clearTimeout(this.idleTimer)
+    this.launching?.abort(new Error('the simulation service stopped'))
     const live = this.live
     this.live = undefined
     if (live !== undefined) {

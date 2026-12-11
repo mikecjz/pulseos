@@ -48,7 +48,9 @@ beforeAll(async () => {
   await ctx.plugin(PulseSimService, {
     dataDir, defaultEngine: 'fake',
     defaultParams: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', 'brain-cest': 'brainweb-3t-csf', 'fake/brain-cest': 'brainweb-3t' },
-    engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0 })
+    engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0,
+    // Nothing here may reach the real network: an upstream entry that is not synced is fetched from a closed port.
+    libraryBaseUrl: 'http://127.0.0.1:1' })
   sim = ctx.pulseSim
 }, 30_000)
 
