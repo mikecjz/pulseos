@@ -26,11 +26,12 @@ import {
   type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply,
 } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from './engine.ts'
-import { launchSpec, type EngineConfig } from './launch.ts'
+import { launchSpec, probeHost, resolveEngine, selectLauncher, type ConcreteEngine, type EngineConfig, type LaunchSpec } from './launch.ts'
 
 export { EngineUnavailableError, EngineToolError } from './engine.ts'
 export type { EngineState, EngineStatus, Progress, SimJob } from '@pulseos/sim-protocol'
-export type { EngineConfig } from './launch.ts'
+export { resolveEngine, selectLauncher, probeHost, launchSpec } from './launch.ts'
+export type { ConcreteEngine, EngineConfig, HostFacts } from './launch.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
@@ -112,41 +113,18 @@ const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
  * {@link resolveEngine}), which a per-field default cannot express.
  */
 const EngineSchema = z.object({
-  launcher: z.union(['docker', 'local', 'fake'] as const).description('How the engine process is started; default docker.'),
+  launcher: z.union(['auto', 'docker', 'local', 'fake'] as const).description('How the engine process is started; default auto: Docker when it runs and has the image, else a local uv environment.'),
   image: z.string().description('Docker image (docker launcher).'),
-  gpu: z.union([z.natural(), z.const(null)]).description('GPU index for --gpus device=N; null runs on the CPU (docker launcher).'),
-  command: z.array(z.string()).description('Command of the local launcher.'),
+  gpu: z.union([z.natural(), z.const(null), z.const('auto')]).description('GPU index for --gpus device=N; null runs on the CPU; auto (default) is GPU 0 when nvidia-smi works, else the CPU (docker launcher).'),
+  command: z.union([z.array(z.string()), z.const(null)]).description('Command of the local launcher; null (default) sets up and runs the uv project of the engine.'),
+  project: z.union([z.string(), z.const(null)]).description('Absolute uv project directory of a managed local engine.'),
+  script: z.union([z.string(), z.const(null)]).description('Console script of the uv project, e.g. mrzero-mcp.'),
   device: z.string().description('Device of the local launcher: auto, cpu, cuda or cuda:N; default auto.'),
   env: z.dict(z.string()).description('Extra environment of the local launcher.'),
   memory: z.string().description('Container memory limit (docker launcher).'),
   fakeDelayMs: z.natural().description('Per-line delay of the fake engine.'),
   defaultPhantom: z.union([z.string(), z.const(null)]).description('Phantom used when a request names none; null uses the service default.'),
 }) as unknown as z<Partial<EngineConfig>, Partial<EngineConfig>>
-
-/** Defaults of an engine with no preset: the MRzero image on GPU 0. */
-const ENGINE_DEFAULTS: EngineConfig = {
-  launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 0, command: [join(REPO, 'sims/mrzero-mcp/.venv/bin/mrzero-mcp'), 'serve'],
-  device: 'auto', env: {}, memory: '16g', fakeDelayMs: 2, defaultPhantom: null,
-}
-
-/** What the other engines that ship in `sims/` change, by engine ID. */
-const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
-  bmc: {
-    image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d',
-    command: [join(REPO, 'sims/bmc-mcp/.venv/bin/bmc-mcp'), 'serve'],
-  },
-}
-
-/**
- * An engine's full configuration: the defaults, then the preset of its ID, then the configured fields.
- * @param id - engine ID.
- * @param configured - fields from the service configuration.
- * @returns the configuration the launcher uses.
- */
-export function resolveEngine(id: string, configured: Partial<EngineConfig>): EngineConfig {
-  const set = Object.fromEntries(Object.entries(configured).filter(([, value]) => value !== undefined))
-  return { ...ENGINE_DEFAULTS, ...ENGINE_PRESETS[id], ...set }
-}
 
 /** Simulation service; see the module documentation. */
 export class PulseSimService extends Service {
@@ -169,6 +147,8 @@ export class PulseSimService extends Service {
   private projection: ProjectionHandle<SimulationState> | undefined
   private readonly connections = new Map<string, EngineConnection>()
   private readonly engineConfigs = new Map<string, EngineConfig>()
+  /** The launcher each engine's last start chose. */
+  private readonly launchers = new Map<string, ConcreteEngine['launcher']>()
   private readonly jobs = new Map<string, { job: SimJob; controller: AbortController; resolve: (o: SimOutcome) => void; request: SimRequest; session: Session; revision: RevisionRecord }>()
   private readonly queues = new Map<string, string[]>()
   private readonly running = new Set<string>()
@@ -182,11 +162,23 @@ export class PulseSimService extends Service {
       if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error(`pulseSim: engine ID "${id}" must be lowercase letters, digits and dashes`)
       const resolved = resolveEngine(id, engine)
       this.engineConfigs.set(id, resolved)
-      this.connections.set(id, new EngineConnection(id, () => launchSpec(resolved, this.resultDir, { uid: process.getuid?.() ?? 10001, gid: process.getgid?.() ?? 10001 }), {
+      this.connections.set(id, new EngineConnection(id, () => this.launch(id, resolved), {
         connectTimeoutMs: config.connectTimeoutMs, idleShutdownMs: config.idleShutdownMs, onChange: () => { this.notify('*') },
-        prepare: async () => { await mkdir(this.resultDir, { recursive: true }) },
       }))
     }
+  }
+
+  /**
+   * What starts an engine: make its result directory (Docker would create a missing mount source
+   * owned by root), probe the host, and make the automatic choices. Probed on every start, so an
+   * image built later is used from the next start.
+   */
+  private async launch(id: string, engine: EngineConfig): Promise<LaunchSpec> {
+    await mkdir(this.resultDir, { recursive: true })
+    const concrete: ConcreteEngine = selectLauncher(engine, await probeHost(engine))
+    this.launchers.set(id, concrete.launcher)
+    this.notify('*')
+    return launchSpec(concrete, this.resultDir, { uid: process.getuid?.() ?? 10001, gid: process.getgid?.() ?? 10001 })
   }
 
   /** Directory engines write results to. */
@@ -252,7 +244,7 @@ export class PulseSimService extends Service {
   /** Configured engines and their connection state. */
   engines(): EngineState[] {
     return [...this.connections.entries()].map(([id, c]) => ({
-      id, launcher: this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, info: c.info, phantoms: c.phantoms,
+      id, launcher: this.launchers.get(id) ?? this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, info: c.info, phantoms: c.phantoms,
       defaultPhantom: this.defaultPhantom(id),
     }))
   }

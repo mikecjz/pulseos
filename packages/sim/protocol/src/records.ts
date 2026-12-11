@@ -129,7 +129,8 @@ export interface SimJob {
 /** An engine and its connection state. */
 export interface EngineState {
   id: string
-  launcher: 'docker' | 'local' | 'fake'
+  /** What the last start chose; `auto` until the engine has started once. */
+  launcher: 'auto' | 'docker' | 'local' | 'fake'
   status: EngineStatus
   error: string | null
   info: import('./contract.ts').EngineInfo | null

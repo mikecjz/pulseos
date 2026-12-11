@@ -38,8 +38,8 @@ export class EngineConnection {
 
   constructor(
     readonly id: string,
-    private readonly spec: () => LaunchSpec,
-    private readonly options: { connectTimeoutMs: number; idleShutdownMs: number; onChange?: () => void; prepare?: () => Promise<void> },
+    private readonly launch: () => Promise<LaunchSpec>,
+    private readonly options: { connectTimeoutMs: number; idleShutdownMs: number; onChange?: () => void },
   ) {}
 
   /** Start the engine (if needed) and return its identity and phantoms. */
@@ -55,9 +55,14 @@ export class EngineConnection {
 
   private async open(): Promise<Live> {
     this.set('starting', null)
-    // E.g. create the result directory: Docker would create a missing mount source owned by root.
-    await this.options.prepare?.()
-    const spec = this.spec()
+    let spec: LaunchSpec
+    try {
+      spec = await this.launch()
+    } catch (error) {
+      const message = `could not start the ${this.id} engine: ${(error as Error).message}`
+      this.set('unavailable', message)
+      throw new EngineUnavailableError(message, { cause: error })
+    }
     const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env: spec.env, stderr: 'pipe' })
     this.stderr = ''
     transport.stderr?.on('data', (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-STDERR_TAIL) })
