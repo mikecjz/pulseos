@@ -74,7 +74,7 @@ function runLabel(run: SimRunRecord, state: SimPanelState): string {
   return `r${run.rev} · ${run.phantom}${set === undefined || set === defaultParams(state, run.phantom, run.engine) ? '' : ` · ${set}`}${run.engine === state.defaults.engine ? '' : ` · ${run.engine}`}`
 }
 
-const SYNC_HINT = 'Not downloaded yet. Run `pnpm run sim-library:sync`, then reload.'
+const SYNC_HINT = 'Not downloaded yet; the first simulation with it downloads it (needs network).'
 
 export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
@@ -186,7 +186,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
         <select className={styles.select} aria-label="Parameter set" value={params} onChange={(e) => { store.setPick({ params: e.target.value }) }}>
           {params === '' && <option value="" disabled>choose a set</option>}
           {sets.map(set => (
-            <option key={set.id} value={set.id} disabled={!set.available} title={set.available ? set.description : SYNC_HINT}>
+            <option key={set.id} value={set.id} title={set.available ? set.description : SYNC_HINT}>
               {set.id === defaultParams(state, phantom, engineId) ? `${set.title} (default)` : set.title}
             </option>
           ))}

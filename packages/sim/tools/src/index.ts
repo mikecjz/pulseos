@@ -91,7 +91,7 @@ export function apply(ctx: Context): void {
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default brainweb-3d.' },
-      params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom and engine: brainweb-3t for brainweb-3d and brainweb-axial, brainweb-cest-3t for brainweb-3d on engine bmc, tubes-3t for tubes, WM_3T_default_7pool_bmsim for voxel (engine bmc). Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set after the user runs `pnpm run sim-library:sync`; a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
+      params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom and engine: brainweb-3t for brainweb-3d and brainweb-axial, brainweb-cest-3t for brainweb-3d on engine bmc, tubes-3t for tubes, WM_3T_default_7pool_bmsim for voxel (engine bmc). Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set and are downloaded on first use (needs network); a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
       engine: { type: 'string', description: 'Engine ID; default mrzero. bmc simulates CEST/MT Z-spectra.' },
       params_yaml: { type: 'string', description: 'Instead of params: one tissue as pulseq-cest parameter-set YAML text (water_pool, mt_pool, cest_pool, b0, gamma), used for every tissue of the phantom.' },
       params_name: { type: 'string', description: 'A short name for params_yaml, recorded with the run; default "inline".' },

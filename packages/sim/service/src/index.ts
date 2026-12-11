@@ -160,7 +160,7 @@ export class PulseSimService extends Service {
   private readonly jobs = new Map<string, { job: SimJob; controller: AbortController; resolve: (o: SimOutcome) => void; request: SimRequest; session: Session; revision: RevisionRecord }>()
   private readonly stopped = new AbortController()
   /** The library fetch in flight, shared by the jobs that need it. */
-  private librarySync: Promise<string | null> | undefined
+  private librarySync: Promise<boolean> | undefined
   private readonly queues = new Map<string, string[]>()
   private readonly running = new Set<string>()
   private readonly listeners = new Set<(sessionId: string) => void>()
@@ -494,7 +494,7 @@ export class PulseSimService extends Service {
   /**
    * Resolve a job's parameter set. An upstream entry that is not downloaded yet is fetched once
    * (shared by concurrent jobs), then the library is read again; when the fetch itself failed
-   * (offline), its error is appended to the library's message.
+   * (offline), the library's message gains one sentence saying so. The details are in the setup log.
    */
   private async resolveWithLibrary(job: SimJob, tissues: string[], signal: AbortSignal): Promise<SimParams> {
     try {
@@ -503,21 +503,21 @@ export class PulseSimService extends Service {
       if (!(error instanceof ParamSetError) || error.kind !== 'not-synced') throw error
       job.progress = { done: 0, total: null, message: 'Fetching the parameter library' }
       this.notify(job.sessionId)
-      const failed = await abortable(this.syncLibrary(), signal)
+      const fetched = await abortable(this.syncLibrary(), signal)
       try {
         return resolveParams(await this.library(), job.params, tissues)
       } catch (again) {
-        if (again instanceof ParamSetError && failed !== null) throw new ParamSetError(again.kind, `${again.message} Fetching the library failed: ${failed}`)
+        if (again instanceof ParamSetError && !fetched) throw new ParamSetError(again.kind, `${again.message} The automatic download failed; check the network connection.`)
         throw again
       }
     }
   }
 
-  /** Download the upstream parameter-library YAML; resolves to the failure's message, or null when it worked. */
-  private syncLibrary(): Promise<string | null> {
+  /** Download the upstream parameter-library YAML; resolves to whether it worked (the log file has the reason when not). */
+  private syncLibrary(): Promise<boolean> {
     this.librarySync ??= runSetup([librarySyncStep({ dataDir: this.config.dataDir, libraryDir: this.config.libraryDir, ...(this.config.libraryBaseUrl === null ? {} : { baseUrl: this.config.libraryBaseUrl }) })], {
       signal: this.stopped.signal, onProgress: () => undefined, logFile: join(this.config.dataDir, 'logs', 'sim-setup-library.log'),
-    }).then(() => null, (error: Error) => error.message).finally(() => { this.librarySync = undefined })
+    }).then(() => true, () => false).finally(() => { this.librarySync = undefined })
     return this.librarySync
   }
 

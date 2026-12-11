@@ -95,7 +95,7 @@ describe('library on demand', () => {
     const outcome = await h.run()
     if (outcome.ok) throw new Error('expected a failure')
     expect(outcome.failure.error.kind).toBe('input')
-    expect(outcome.failure.error.message).toMatch(/has not been downloaded yet\. Run `pnpm run sim-library:sync` to fetch it\. Fetching the library failed: .*HTTP 404/s)
+    expect(outcome.failure.error.message).toMatch(/has not been downloaded yet\. Run `pnpm run sim-library:sync` to fetch it\. The automatic download failed/s)
     status = 200
     expect((await h.run()).ok).toBe(true)
   })
@@ -104,6 +104,6 @@ describe('library on demand', () => {
     const h = await start('http://127.0.0.1:1')
     const outcome = await h.run()
     if (outcome.ok) throw new Error('expected a failure')
-    expect(outcome.failure.error.message).toMatch(/pnpm run sim-library:sync.*Fetching the library failed/s)
+    expect(outcome.failure.error.message).toMatch(/pnpm run sim-library:sync.*The automatic download failed/s)
   })
 })
