@@ -100,6 +100,8 @@ export interface Config {
   defaultParams: Record<string, string>
   /** Directory with `entries/` and `sets/`; upstream YAML is read from `<dataDir>/sim-library`. */
   libraryDir: string
+  /** Local additions to the parameter library, in order. */
+  extraLibraryDirs?: string[]
   /** Wall-clock limit of one simulation. */
   timeoutMs: number
   /** Limit for starting an engine and listing its phantoms (Docker start and torch import). */
@@ -146,6 +148,7 @@ export class PulseSimService extends Service {
       'brainweb-3d': 'brainweb-3t', 'bmc/brainweb-3d': 'brainweb-cest-3t', 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', voxel: 'WM_3T_default_7pool_bmsim',
     }).description('Parameter set used when a request names none, by `<engine>/<phantom>` and then by phantom.'),
     libraryDir: z.string().default(BUNDLED_LIBRARY_DIRECTORY).description('Parameter library directory (entries/ and sets/). Upstream YAML is read from dataDir/sim-library.'),
+    extraLibraryDirs: z.array(z.string()).default([]).description('Extra parameter directories in order. Local YAML only, no duplicate IDs.'),
     timeoutMs: z.natural().min(1000).max(2_147_483_647).default(600_000).description('Wall-clock limit of one simulation.'),
     connectTimeoutMs: z.natural().min(1000).default(180_000).description('Limit for connecting to an engine process and its first two calls; first-run setup is not counted.'),
     idleShutdownMs: z.natural().default(900_000).description('Stop an idle engine after this long; 0 keeps it running.'),
@@ -216,7 +219,7 @@ export class PulseSimService extends Service {
    * @returns the validated library.
    */
   library(): Promise<Library> {
-    return loadLibrary({ libraryDir: this.config.libraryDir, dataDir: this.config.dataDir })
+    return loadLibrary({ libraryDir: this.config.libraryDir, extraLibraryDirs: this.config.extraLibraryDirs ?? [], dataDir: this.config.dataDir })
   }
 
   /**

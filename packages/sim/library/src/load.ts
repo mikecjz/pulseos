@@ -12,6 +12,8 @@ export const BUNDLED_LIBRARY_DIRECTORY = fileURLToPath(new URL('../../../../prof
 export interface LibraryDirs {
   /** Holds `entries/` and `sets/`. */
   libraryDir: string
+  /** Additional directories in order. They may add local entries and sets, never replace an ID. */
+  extraLibraryDirs?: readonly string[]
   /** Data directory; synced upstream YAML lives in `<dataDir>/sim-library/<id>.yaml`. */
   dataDir: string
 }
@@ -48,16 +50,18 @@ async function readJson(path: string): Promise<unknown> {
   }
 }
 
-async function loadEntry(dirs: LibraryDirs, name: string): Promise<LibraryEntry> {
-  const file = join(dirs.libraryDir, 'entries', name)
+async function loadEntry(libraryDir: string, name: string, dataDir?: string): Promise<LibraryEntry> {
+  const file = join(libraryDir, 'entries', name)
   const meta = parseEntryMeta(file, name.slice(0, -'.meta.json'.length), await readJson(file))
   if (meta.source.kind === 'pulseos') {
-    const yamlFile = join(dirs.libraryDir, 'entries', `${meta.id}.yaml`)
+    const yamlFile = join(libraryDir, 'entries', `${meta.id}.yaml`)
     const yaml = await readIfPresent(yamlFile)
     if (yaml === null) throw new Error(`${file}: source is "pulseos" but ${yamlFile} does not exist`)
     return { meta, yaml, stale: false }
   }
-  const yamlFile = syncedYamlPath(dirs.dataDir, meta.id)
+  // Only the main directory participates in sim-library:sync.
+  if (dataDir === undefined) throw new Error(`${file}: extra library entries must use source.kind "pulseos"`)
+  const yamlFile = syncedYamlPath(dataDir, meta.id)
   const yaml = await readIfPresent(yamlFile)
   if (yaml !== null && sha256Hex(yaml) !== meta.source.sha256) return { meta, yaml: null, stale: true }
   return { meta, yaml, stale: false }
@@ -72,25 +76,28 @@ async function loadEntry(dirs: LibraryDirs, name: string): Promise<LibraryEntry>
  */
 export async function loadLibrary(dirs: LibraryDirs): Promise<Library> {
   const entries = new Map<string, LibraryEntry>()
-  for (const name of await listFiles(join(dirs.libraryDir, 'entries'), '.meta.json')) {
-    const entry = await loadEntry(dirs, name)
-    entries.set(entry.meta.id, entry)
-  }
   const sets = new Map<string, ParamSet>()
-  for (const entry of entries.values()) {
-    sets.set(entry.meta.id, {
-      id: entry.meta.id, title: entry.meta.title, description: entry.meta.notes ?? '', phantoms: [],
-      tissues: { '*': entry.meta.id }, implicit: true,
-    })
-  }
-  for (const name of await listFiles(join(dirs.libraryDir, 'sets'), '.json')) {
-    const file = join(dirs.libraryDir, 'sets', name)
-    const set = parseSetFile(file, name.slice(0, -'.json'.length), await readJson(file))
-    if (sets.has(set.id)) throw new Error(`${file}: id "${set.id}" is already the ID of an entry or another set`)
-    for (const [tissue, entryId] of Object.entries(set.tissues)) {
-      if (!entries.has(entryId)) throw new Error(`${file}: tissues["${tissue}"] names unknown entry "${entryId}"`)
+
+  async function add(libraryDir: string, dataDir?: string) {
+    for (const name of await listFiles(join(libraryDir, 'entries'), '.meta.json')) {
+      const entry = await loadEntry(libraryDir, name, dataDir)
+      const { id, title, notes } = entry.meta
+      if (sets.has(id)) throw new Error(`${join(libraryDir, 'entries', name)}: id "${id}" is already the ID of an entry or another set`)
+      entries.set(id, entry)
+      sets.set(id, { id, title, description: notes ?? '', phantoms: [], tissues: { '*': id }, implicit: true })
     }
-    sets.set(set.id, { ...set, implicit: false })
+    for (const name of await listFiles(join(libraryDir, 'sets'), '.json')) {
+      const file = join(libraryDir, 'sets', name)
+      const set = parseSetFile(file, name.slice(0, -'.json'.length), await readJson(file))
+      if (sets.has(set.id)) throw new Error(`${file}: id "${set.id}" is already the ID of an entry or another set`)
+      for (const [tissue, entryId] of Object.entries(set.tissues)) {
+        if (!entries.has(entryId)) throw new Error(`${file}: tissues["${tissue}"] names unknown entry "${entryId}"`)
+      }
+      sets.set(set.id, { ...set, implicit: false })
+    }
   }
+
+  await add(dirs.libraryDir, dirs.dataDir)
+  for (const dir of dirs.extraLibraryDirs ?? []) await add(dir)
   return { entries, sets }
 }

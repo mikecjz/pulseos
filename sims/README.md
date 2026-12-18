@@ -63,3 +63,27 @@ Anything you set in a patch file wins over the automatic choice. Engines you lea
 ```
 
 The `bmc` default parameter set needs the upstream library, which the first run that needs it downloads (`pnpm run sim-library:sync` does it by hand).
+
+## Add a local engine with its own parameter sets
+
+A `pulseos.sim/1` engine can ship tissue parameters beside its executable. To try it with an existing PulseOS installation, save a local patch such as `engine.patch.yml` and replace both absolute paths. Only use commands you trust. PulseOS runs them as your user and appends `--out` and `--device`.
+
+```yaml
+- id: pulseos-sim-service
+  config:
+    engines:
+      mrzero: {}
+      bmc: {}
+      local-gre:
+        launcher: local
+        device: cpu
+        gpu: null
+        command: [/absolute/path/to/local-gre]
+        defaultPhantom: tubes
+    extraLibraryDirs:
+      - /absolute/path/to/local-gre-library
+```
+
+Run `pnpm run web --patch "$PWD/engine.patch.yml"`. Build a sequence the engine accepts, choose **local-gre** in Simulation, select the phantom and parameter set, and press **Simulate**. This example assumes the engine lists `tubes`. For an engine with another phantom, set `defaultPhantom` to its ID and list that ID in the new set's `phantoms`. Keep your existing engines in the patch.
+
+Each extra directory follows the [parameter library format](../profiles/sim-library/README.md). Include both `entries/` and `sets/`, even if one is empty. Ship the YAML for each local entry with its `.meta.json` sidecar and use `source.kind: "pulseos"`. Only the primary library participates in upstream sync. A set can reuse entries from the primary library or an earlier directory. IDs must be unique across all directories, including implicit sets. Prefix custom IDs to avoid collisions. The library is shared by the service, so individual entries also appear as single-entry choices for other engines.
