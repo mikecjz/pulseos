@@ -1,6 +1,6 @@
 /** Pixel mapping and signal envelopes of the Simulation page. */
 import { describe, expect, it } from 'vitest'
-import { busiestSlice, cestMap, fitAspect, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
+import { busiestSlice, cestMap, fitAspect, linePeak, mtrAsym, num, pixels, signalEnvelope, spectrumIndices, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, type TissueSpectra } from '../src/client/draw.ts'
 import { exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot } from '../src/client/store.ts'
 import type { SimPanelState } from '../src/routes.ts'
 
@@ -133,6 +133,17 @@ describe('spectrum', () => {
     expect([...spectrum.offsets]).toEqual([0, -2, 2, 4])
     expect(spectrum.z[3]).toBeCloseTo(0.8)
     expect(() => spectrumOf({ rows: 2, cols: 4, data: new Float32Array(8) })).toThrow('3 rows')
+  })
+
+  it('offers only measured offsets for each map, including mirrored pairs within BMC tolerance', () => {
+    expect(spectrumIndices(spectrum, 'z')).toEqual([3, 2, 0, 1])
+    expect(spectrumIndices(spectrum, 'asym')).toEqual([2, 0])
+    const offsets = Float32Array.of(-3.50001, 3.5, 4)
+    const z = Float32Array.of(0.8, 0.7, 0.9)
+    const asym = mtrAsym(offsets, z)
+    expect(spectrumIndices({ offsets, z, asym }, 'asym')).toEqual([1])
+    expect(asym[1]).toBeCloseTo(0.1)
+    expect(spectrumIndices({ offsets, z, asym: asym.fill(Number.NaN) }, 'asym')).toEqual([])
   })
 
   it('lays Z out from the highest offset on the left, scaled from 0 to 1', () => {

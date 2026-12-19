@@ -94,6 +94,15 @@ export function spectrumOf(array: PartArray): Spectrum {
 
 export type SpectrumCurve = 'z' | 'asym'
 
+/** Share the measured points and their order between the plot and the map picker. */
+export function spectrumIndices(spectrum: Spectrum, curve: SpectrumCurve): number[] {
+  const values = curve === 'z' ? spectrum.z : spectrum.asym
+  return [...spectrum.offsets.keys()].filter(i => Number.isFinite(values[i])).toSorted((a, b) => spectrum.offsets[b]! - spectrum.offsets[a]!)
+}
+
+// Match BMC's np.isclose(offsets, -ppm, atol=1e-6), including its relative tolerance.
+const mirrorIndex = (offsets: Float32Array, ppm: number) => offsets.findIndex(other => Math.abs(other + ppm) <= 1e-6 + 1e-5 * Math.abs(ppm))
+
 /**
  * MTRasym of a spectrum: Z(-ppm) - Z(+ppm) at each offset >= 0 whose mirror was measured, else NaN.
  * @param offsets - offsets in ppm.
@@ -104,7 +113,7 @@ export function mtrAsym(offsets: Float32Array, z: Float32Array): Float32Array {
   const asym = new Float32Array(offsets.length).fill(Number.NaN)
   offsets.forEach((ppm, i) => {
     if (ppm < 0) return
-    const mirror = offsets.findIndex(other => Math.abs(other + ppm) < 1e-6)
+    const mirror = mirrorIndex(offsets, ppm)
     if (mirror >= 0) asym[i] = z[mirror]! - z[i]!
   })
   return asym
@@ -178,7 +187,7 @@ export function cestMap(spectrum: Spectrum, parts: TissueSpectra, slice: number,
   const n = spectrum.offsets.length
   const count = parts.tissues.rows
   const ppm = spectrum.offsets[offset]!
-  const mirror = curve === 'asym' ? spectrum.offsets.findIndex(other => Math.abs(other + ppm) < 1e-6) : -1
+  const mirror = curve === 'asym' ? mirrorIndex(spectrum.offsets, ppm) : -1
   // Per tissue, the value this map shows; a voxel mixes them like its spectrum.
   const perTissue = Array.from({ length: count }, (_, t) => {
     const at = parts.tissues.data[t * n + offset]!
@@ -273,7 +282,7 @@ export interface SpectrumTrace { points: TracePoint[]; ppm: [number, number]; va
  */
 export function spectrumTrace(spectrum: Spectrum, curve: SpectrumCurve, box: { width: number; height: number }): SpectrumTrace {
   const values = curve === 'z' ? spectrum.z : spectrum.asym
-  const kept = [...spectrum.offsets.keys()].filter(i => !Number.isNaN(values[i]!)).toSorted((a, b) => spectrum.offsets[b]! - spectrum.offsets[a]!)
+  const kept = spectrumIndices(spectrum, curve)
   if (kept.length === 0) return { points: [], ppm: [0, 0], value: [0, 0] }
   const ppm: [number, number] = [spectrum.offsets[kept.at(-1)!]!, spectrum.offsets[kept[0]!]!]
   let low = 0

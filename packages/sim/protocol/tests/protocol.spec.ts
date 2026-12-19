@@ -21,6 +21,12 @@ describe('pulseos.sim/1 replies', () => {
     expect(parseSimulateReply(reply)).toMatchObject({ resultKey: key, warnings: [], device: 'unknown' })
   })
 
+  it('accepts fractional zero frequency coordinates and rejects invalid pairs', () => {
+    const withOrigin = (kspaceOrigin: unknown) => parseSimulateReply({ ...reply, grid: { ...reply.grid, kspaceOrigin } })
+    expect(withOrigin([0.5, 1])).toMatchObject({ grid: { kspaceOrigin: [0.5, 1] } })
+    for (const bad of [null, [1], [0, Infinity], ['0', 1]]) expect(() => withOrigin(bad)).toThrow('kspaceOrigin')
+  })
+
   it('keeps the parameters an engine reports and rejects malformed ones', () => {
     const params = { set: 's', hash: `sha256:${'a'.repeat(64)}`, tissues: { gm: { entry: 'e', t1: 1.3, t2: 0.1, pd: 0.8 } } }
     expect(parseSimulateReply({ ...reply, params }).params).toEqual(params)

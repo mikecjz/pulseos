@@ -150,7 +150,12 @@ def _grid(kspace: np.ndarray, samples_per_adc: int) -> dict:
     ix, iy = np.round(rx).astype(int), np.round(ry).astype(int)
     on_grid = bool((np.abs(rx - ix) < 0.05).all() and (np.abs(ry - iy) < 0.05).all())
     inside = ix.max() < nx and iy.max() < ny
-    return {"nx": nx, "ny": ny, "fov": [1 / dkx, 1 / dky], "cartesian": bool(on_grid and inside), "ix": ix, "iy": iy}
+    cartesian = bool(on_grid and inside)
+    # Zero frequency in stored (column, row) sample coordinates. Cartesian rows
+    # are flipped after gridding. A shifted FFT instead has DC at floor(n/2).
+    origin = ([float(-kx.min() / dkx), float(ny - 1 + ky.min() / dky)]
+              if cartesian else [nx // 2, ny // 2])
+    return {"nx": nx, "ny": ny, "fov": [1 / dkx, 1 / dky], "cartesian": cartesian, "ix": ix, "iy": iy, "kspaceOrigin": origin}
 
 
 def _wrap_warning(phantom: PhantomMaps, fov: list[float]) -> str | None:
@@ -351,7 +356,7 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     }
     arrays = {"signal": sig, "kspace": kgrid, "image": image}
     return Result(arrays=arrays, stats=stats, timing=timing,
-                  grid={"nx": nx, "ny": ny, "fov": grid["fov"], "cartesian": grid["cartesian"], "samplesPerAdc": samples, "adcCount": int(sig.shape[-2]),
+                  grid={"nx": nx, "ny": ny, "kspaceOrigin": grid["kspaceOrigin"], "fov": grid["fov"], "cartesian": grid["cartesian"], "samplesPerAdc": samples, "adcCount": int(sig.shape[-2]),
                         **({"slices": count} if count > 1 else {})},
                   warnings=warnings, params=None if applied is None else applied.reply(), slice=applied_slice)
 

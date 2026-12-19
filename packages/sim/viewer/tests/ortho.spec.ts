@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import { complexValues, sliceOf } from '../src/client/draw.ts'
 import {
-  autoWindow, dragPrescription, dragWindow, fromPixel, hitRegion, paneLayout, planeOf, previewSlabs, regionOf, slicePositions, stackCursor, stackVolume, stepNormal, toPixel,
-  voxelCentre, voxelIndex, windowed, type Prescription, type Region, type Volume,
+  autoWindow, dragFov, dragWindow, fromPixel, hitRegion, paneLayout, planeOf, previewSlabs, regionOf, slicePositions, stackCentre, stackVolume, stepNormal, toPixel,
+  voxelCentre, voxelIndex, windowed, type Prescription, type Volume,
 } from '../src/client/ortho.ts'
 
 /** 4 x 3 x 2 voxels of 2 x 4 x 10 mm; every voxel holds its own index (z * 12 + y * 4 + x). */
@@ -26,7 +26,7 @@ describe('volume axes', () => {
 })
 
 describe('planes', () => {
-  it('take the voxels of the cursor plane with row 0 the highest v', () => {
+  it('take the voxels of the displayed plane with row 0 the highest v', () => {
     const axial = planeOf(volume, 'axial', [0, 0, 5])
     expect([axial.width, axial.height]).toEqual([4, 3])
     expect([...axial.values]).toEqual([20, 21, 22, 23, 16, 17, 18, 19, 12, 13, 14, 15])
@@ -65,7 +65,6 @@ describe('pane layout', () => {
   })
 })
 
-const bounds: Region = { min: [-100, -100, -50], max: [100, 100, 50] }
 const base: Prescription = { orientation: 'axial', position: 0, fov: [100, 60], offset: [10, 0], slices: 3, spacing: 5, thickness: 2 }
 
 describe('planned region', () => {
@@ -75,26 +74,40 @@ describe('planned region', () => {
     expect(regionOf({ ...base, orientation: 'sagittal' })).toEqual({ min: [-6, -40, -30], max: [6, 60, 30] })
   })
 
-  it('is grabbed by its edges, corners and inside', () => {
-    const layout = paneLayout({ dims: [200, 200, 100], voxel: [1, 1, 1], centre: [0, 0, 0], data: new Float32Array(0) }, 'axial', { width: 200, height: 200 })
-    const region = regionOf(base)
-    expect(hitRegion(layout, region, { x: 60, y: 100 })).toEqual({ left: true })
-    expect(hitRegion(layout, region, { x: 160, y: 70 })).toEqual({ right: true, top: true })
-    expect(hitRegion(layout, region, { x: 100, y: 100 })).toBe('move')
-    expect(hitRegion(layout, region, { x: 10, y: 10 })).toBeUndefined()
+  const cube: Volume = { ...volume, dims: [200, 200, 200], voxel: [1, 1, 1] }
+  const size = { width: 200, height: 200 }
+  const square: Prescription = { ...base, fov: [100, 100], offset: [0, 0], position: 0, slices: 1 }
+
+  it('grabs in-plane edges and corners, leaving the interior inactive', () => {
+    const layout = paneLayout(cube, 'axial', size)
+    const hit = (x: number, y: number) => hitRegion(layout, regionOf(square), { x, y }, 'axial')
+    expect(hit(50, 100)).toEqual({ left: true })
+    expect(hit(150, 50)).toEqual({ right: true, top: true })
+    expect(hit(100, 100)).toBeUndefined()
+    expect(hit(10, 10)).toBeUndefined()
   })
 
-  it('moves in the pane plane and stays inside the phantom', () => {
-    const moved = dragPrescription(base, 'axial', 'move', [20, -10], bounds)
-    expect(moved).toMatchObject({ offset: [30, -10], position: 0, fov: [100, 60], slices: 3 })
-    expect(dragPrescription(base, 'coronal', 'move', [0, 100], bounds)).toMatchObject({ position: 44, offset: [10, 0] })
-    expect(dragPrescription(base, 'axial', 'move', [500, 0], bounds).offset).toEqual([50, 0])
+  it('mirrors the drag about the centre and uses one size for both axes', () => {
+    const box = regionOf(square)
+    expect(dragFov(box, 'axial', { right: true }, [10, 30])).toBe(120)
+    expect(dragFov(box, 'axial', { left: true }, [-10, 0])).toBe(120)
+    expect(dragFov(box, 'axial', { bottom: true }, [50, 15])).toBe(70)
+    expect(dragFov(box, 'axial', { right: true, top: true }, [4, 10])).toBe(120)
+    expect(dragFov(box, 'axial', { left: true }, [500, 0])).toBe(1)
   })
 
-  it('resizes the fov from one edge, keeping the other', () => {
-    const wider = dragPrescription(base, 'axial', { right: true }, [20, 0], bounds)
-    expect(wider).toMatchObject({ fov: [120, 60], offset: [20, 0] })
-    expect(dragPrescription(base, 'axial', { left: true }, [500, 0], bounds).fov[0]).toBe(1)
+  it.each(['axial', 'coronal', 'sagittal'] as const)('locks the %s slice axis in both side views', orientation => {
+    const box = regionOf({ ...square, orientation })
+    for (const pane of ['axial', 'coronal', 'sagittal'] as const) {
+      if (pane === orientation) continue
+      const layout = paneLayout(cube, pane, size)
+      const horizontal = orientation === 'sagittal' || (orientation === 'coronal' && pane === 'sagittal')
+      const hit = (x: number, y: number) => hitRegion(layout, box, { x, y }, orientation)
+      expect(horizontal ? hit(101, 100) : hit(100, 99)).toBeUndefined()
+      const corner = horizontal ? hit(101, 50) : hit(150, 99)
+      expect(corner).toEqual(horizontal ? { top: true } : { right: true })
+      expect(dragFov(box, pane, corner!, horizontal ? [90, 5] : [5, 90])).toBe(110)
+    }
   })
 
   it('shows the sampled planes and even-sized crop, including a shifted edge', () => {
@@ -107,21 +120,6 @@ describe('planned region', () => {
     expect(preview.region.min[1]).toBeCloseTo(-200 / 3)
     expect(previewSlabs({ ...plan, spacing: 1 }, scout).warning).toContain('same voxel')
     expect(previewSlabs({ ...plan, spacing: 60 }, scout).warning).toContain('outside')
-  })
-
-  it('keeps the opposite face fixed when the drag ends between slices or by the phantom edge', () => {
-    const resized = dragPrescription(base, 'coronal', { top: true }, [0, 8], bounds)
-    expect(regionOf(resized).min[2]).toBe(-6)
-    expect(regionOf(resized).max[2]).toBe(16)
-    const edge = dragPrescription(base, 'coronal', { bottom: true }, [0, -100], bounds)
-    expect(regionOf(edge).max[2]).toBe(6)
-    expect(regionOf(edge).min[2]).toBe(-46)
-  })
-
-  it('adds slices at the same spacing when an edge along the normal is dragged', () => {
-    const more = dragPrescription(base, 'coronal', { top: true }, [0, 10], bounds)
-    expect(more).toMatchObject({ slices: 5, spacing: 5 })
-    expect(dragPrescription(base, 'coronal', { bottom: true }, [0, 50], bounds).slices).toBe(1)
   })
 })
 
@@ -144,11 +142,11 @@ describe('result stacks', () => {
       grid: { nx: 1, ny: 1, fov: [0.02, 0.03] as [number, number] },
     }
     const vol = stackVolume(Float32Array.of(1, 2, 3, 4), 4, geometry)
-    const at = stackCursor(geometry, [50, 0, 1])
+    const at = stepNormal(vol, 'axial', stackCentre(geometry.slice), 0)
     expect(at).toEqual([40, -60, 1])
     expect(stepNormal(vol, 'axial', at, -1)).toEqual([40, -60, -1])
     expect(voxelIndex(vol, 2, 0)).toBe(2)
-    expect(planeOf(vol, 'axial', stackCursor(geometry, null)).values[0]).toBe(3)
+    expect(planeOf(vol, 'axial', stackCentre(geometry.slice)).values[0]).toBe(3)
   })
 
   it('slice stacked parts and turn complex values into magnitude or masked phase', () => {

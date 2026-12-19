@@ -348,7 +348,7 @@ function createServer(): McpServer {
     const reply = {
       resultKey: args.resultKey, parts,
       stats: { signalPeak: peak, echoPeak: peak, centreLine: Math.floor(ny / 2), imageMax: 0.5 + contrast, imageMean: 0.1, noiseStd: 0, tissueMeans: means, simResolution: nx, repetitions: ny },
-      timing: { simulateMs: ny * DELAY_MS }, grid: { nx, ny, fov: [0.2, 0.2], cartesian: true, samplesPerAdc: nx, adcCount: ny },
+      timing: { simulateMs: ny * DELAY_MS }, grid: { nx, ny, fov: [0.2, 0.2], cartesian: true, kspaceOrigin: [nx / 2, ny / 2], samplesPerAdc: nx, adcCount: ny },
       warnings: [], device: 'cpu', phantomHash: phantom.hash,
       ...(applied === undefined ? {} : { params: applied }),
     }

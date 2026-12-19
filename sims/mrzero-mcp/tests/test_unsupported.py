@@ -4,10 +4,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mrzero_mcp.phantoms import tubes
-from mrzero_mcp.simulate import Settings, SimulationError, simulate
+from mrzero_mcp.simulate import Settings, SimulationError, _grid, simulate
 
 DATA = Path(__file__).parent / "data"
 GRE2D = (DATA / "gre2d.seq").read_text()
@@ -87,3 +88,13 @@ def test_unreadable_files_name_the_problem(edit, expected: str) -> None:
 def test_valid_sequence_still_simulates() -> None:
     result = simulate(GRE2D, tubes(), Settings(), "cpu", lambda done, total: None)
     assert result.grid["cartesian"] and result.warnings == []
+
+
+def test_zero_frequency_uses_stored_rows_and_fractional_readout() -> None:
+    # Shuffled phase lines, offset readout, row zero at highest ky.
+    trajectory = np.array([(x, y, 0) for y in [0, -4, 2, -2] for x in [-1, 1, 3, 5]], dtype=float)
+    grid = _grid(trajectory, 4)
+    assert grid["cartesian"] and grid["kspaceOrigin"] == [0.5, 1]
+    trajectory[3, 0] += 0.4
+    grid = _grid(trajectory, 4)
+    assert not grid["cartesian"] and grid["kspaceOrigin"] == [2, 2]

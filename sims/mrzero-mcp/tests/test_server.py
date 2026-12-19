@@ -58,6 +58,8 @@ def test_tools_and_simulate(tmp_path: Path) -> None:
 
     reply = anyio.run(_session, tmp_path, body)
     assert reply["grid"]["nx"] == 64 and reply["grid"]["ny"] == 64 and reply["grid"]["cartesian"]
+    if "MRZERO_TEST_SEQ" not in os.environ:
+        assert reply["grid"]["kspaceOrigin"] == pytest.approx([31.5, 31], abs=1e-3)
     assert seen and seen[-1][0] == seen[-1][1]
     meta = json.loads((tmp_path / key("a") / "meta.json").read_text())
     image = np.fromfile(tmp_path / key("a") / meta["parts"]["image"]["file"], "<c8").reshape(meta["parts"]["image"]["shape"])

@@ -1,13 +1,14 @@
 /** The Simulation page body. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ParamSetInfo } from '@pulseos/sim-library'
-import { describeSlice, MAX_SLICES, SLICE_ORIENTATION_IDS, SLICE_ORIENTATIONS, type ImageRunRecord, type PhantomInfo, type SimJob, type SimRunRecord, type SliceOrientation, type SpectrumRunRecord } from '@pulseos/sim-protocol'
+import { describeSlice, SLICE_ORIENTATION_IDS, SLICE_ORIENTATIONS, type ImageRunRecord, type PhantomInfo, type SimJob, type SimRunRecord, type SliceOrientation, type SpectrumRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
-import { busiestSlice, cestMap, complexValues, DARK, fitAspect, LIGHT, linePeak, mapDims, num, pixels, signalEnvelope, sliceOf, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
-import { autoWindow, dragWindow, nearestPlane, previewSlabs, stackCursor, stackVolume, voxelIndex, type Point3, type Region, type Volume } from './ortho.ts'
+import { busiestSlice, cestMap, complexValues, DARK, fitAspect, LIGHT, linePeak, mapDims, num, pixels, signalEnvelope, sliceOf, spectrumIndices, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
+import { autoWindow, dragWindow, nearestPlane, previewSlabs, stackCentre, stackVolume, voxelCentre, voxelIndex, type Point3, type Region, type Volume } from './ortho.ts'
 import { OrthoView } from './OrthoView.tsx'
-import { defaultParams, exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, phantomInfo, picksOf, poolsText, prescriptionOf, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
+import { defaultParams, exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, phantomInfo, poolsText, prescriptionOf, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
 import type { SchemeSource } from './theme.ts'
+import { useZoom, useSliceScroll, type SliceStep } from './useZoom.ts'
 import styles from './panel.module.css'
 
 /** Actions the page needs from the host page. */
@@ -258,26 +259,16 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
 const number = (value: string) => (value === '' ? null : Number(value))
 const mmOf = (metres: number) => Math.round(metres * 1e4) / 10
 
-/**
- * Slice orientation, stack position, number of slices and their spacing, and the in-plane FOV of a 2D sequence on a 3D
- * phantom; empty means the engine's default. The Plan view edits the same values by dragging, plus the region's offset.
- */
+/** A 2D plan selects one slice and a centred square crop of a 3D phantom. */
 function SliceControls({ pick, phantom, store }: { pick: SimSnapshot['pick']; phantom: PhantomInfo; store: SimStore }) {
   const orientation = pick.orientation ?? 'axial'
   const { normal, inPlane } = SLICE_ORIENTATIONS[orientation]
   const half = mmOf(phantom.fov[normal]) / 2
-  const extents = inPlane.map(axis => mmOf(phantom.fov[axis])) as [number, number]
-  const thickness = mmOf(phantom.fov[normal] / phantom.dims[normal])
-  const fov = pick.fov
-  const setFov = (axis: 0 | 1, value: number | null) => {
-    const next: [number, number] = [fov?.[0] ?? extents[0], fov?.[1] ?? extents[1]]
-    next[axis] = value ?? extents[axis]
-    store.setPick({ fov: next[0] >= extents[0] && next[1] >= extents[1] ? null : next })
-  }
+  const maxFov = Math.max(...inPlane.map(axis => mmOf(phantom.fov[axis])))
   return (
     <>
       <label className={styles.chipBox} title="Orientation of the slices a 2D sequence is simulated on">
-        slice
+        2D slice
         <select className={styles.select} aria-label="Slice orientation" value={orientation}
           onChange={(e) => {
             const next = e.target.value as SliceOrientation
@@ -294,26 +285,10 @@ function SliceControls({ pick, phantom, store }: { pick: SimSnapshot['pick']; ph
           onChange={(e) => { store.setPick({ slice: number(e.target.value) }) }} />
         mm
       </label>
-      <label className={styles.chipBox} title={`Number of slices, 1 to ${MAX_SLICES}; each is simulated on its own`}>
-        ×
-        <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="Slices" placeholder="1" min={1} max={MAX_SLICES} step={1} value={pick.slices ?? ''}
-          onChange={(e) => { const n = number(e.target.value); store.setPick({ slices: n === null || n <= 1 ? null : Math.min(MAX_SLICES, Math.round(n)) }) }} />
-        {(pick.slices ?? 1) > 1 && (
-          <>
-            spacing
-            <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="Slice spacing (mm)" placeholder={String(thickness)} min={0.1} step={0.5} value={pick.spacing ?? ''}
-              onChange={(e) => { store.setPick({ spacing: number(e.target.value) }) }} />
-            mm
-          </>
-        )}
-      </label>
-      <label className={styles.chipBox} title={`In-plane region, up to ${extents.join(' × ')} mm; empty is the whole phantom. Drag it in the Plan view to move it.`}>
+      <label className={styles.chipBox} title="Centered phantom crop for a 2D sequence. The sequence defines the acquisition FOV.">
         FOV
-        <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="FOV along u (mm)" placeholder={String(extents[0])} min={1} max={extents[0]} step={1} value={fov?.[0] ?? ''}
-          onChange={(e) => { setFov(0, number(e.target.value)) }} />
-        ×
-        <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="FOV along v (mm)" placeholder={String(extents[1])} min={1} max={extents[1]} step={1} value={fov?.[1] ?? ''}
-          onChange={(e) => { setFov(1, number(e.target.value)) }} />
+        <input type="number" className={styles.number} aria-label="FOV (mm)" placeholder={String(maxFov)} min={1} max={maxFov} step={1} value={pick.fov?.[0] ?? ''}
+          onChange={e => { store.setFov(number(e.target.value)) }} />
         mm
       </label>
     </>
@@ -324,10 +299,7 @@ const signedMm = (mm: number) => `${mm > 0 ? '+' : ''}${num(Math.round(mm * 10) 
 
 const centreOf = (region: Region): Point3 => [0, 1, 2].map(a => (region.min[a as 0]! + region.max[a as 0]!) / 2) as Point3
 
-/**
- * The planning view: the phantom's scout in three linked panes, with the prescribed region drawn in each. Dragging the
- * region (or its edges) sets the slice picks the next simulation uses.
- */
+/** Show the phantom scout and the sampled region. Handles edit only the FOV. */
 function PlanView({ snap, state, store, palette }: { snap: SimSnapshot; state: SimPanelState; store: SimStore; palette: Palette }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const { engineId, phantom, info } = chosenPhantom(snap, state)
@@ -351,11 +323,10 @@ function PlanView({ snap, state, store, palette }: { snap: SimSnapshot; state: S
   }
   const { centres } = scout.scout
   const prescription = prescriptionOf(snap.pick, info, centres)
-  const extent = info.fov.map(m => m * 1e3) as Point3
-  const bounds: Region = { min: extent.map(e => -e / 2) as Point3, max: extent.map(e => e / 2) as Point3 }
   const { region, positions, warning } = previewSlabs(prescription, scout.volume)
   const centre = centreOf(region)
-  const cursor = snap.cursor ?? centre
+  // Start on the scout's reference planes. Editing the prescription never scrolls the scout.
+  const planes: Point3 = snap.planes[scout.scout.resultKey] ?? [centres.sagittal, centres.coronal, centres.axial]
   const { normal, inPlane: [u, v] } = SLICE_ORIENTATIONS[prescription.orientation]
   const applied = describeSlice({
     ...prescription, position: centre[normal], positions,
@@ -363,25 +334,21 @@ function PlanView({ snap, state, store, palette }: { snap: SimSnapshot; state: S
   })
   return (
     <OrthoView
-      volume={scout.volume} palette={palette} cursor={cursor} onCursor={(c) => { store.setCursor(c) }}
+      centre={centre} guides={snap.guides} onGuides={guides => { store.setGuides(guides) }}
+      volume={scout.volume} palette={palette} planes={planes} onPlanes={next => { store.setPlanes(scout.scout.resultKey, next) }}
       window={window ?? range} onWindow={setWindow} range={range}
       label={`Plan the slices on ${phantom}`}
-      plan={{ prescription, region, positions, bounds, onChange: (next) => { store.setPick(picksOf(next, info, centres)) } }}
+      plan={{
+        orientation: prescription.orientation, region, positions,
+        onPosition: slice => { store.setPick({ slice }) },
+        onFov: side => { store.setFov(Math.min(side, Math.max(mmOf(info.fov[u]), mmOf(info.fov[v])))) },
+      }}
       info={(
         <>
           <div className={styles.planSummary} data-pulseos-sim-prescription={applied}>{applied}</div>
           {warning !== null && <div className={styles.chg} role="alert">{warning}</div>}
-          <label className={styles.chipBox} title="Centre of the in-plane region from the phantom centre, along u and v; drag the box to set it">
-            offset
-            <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="Offset along u (mm)" step={1} value={snap.pick.offset?.[0] ?? 0}
-              onChange={(e) => { store.setPick({ offset: [number(e.target.value) ?? 0, snap.pick.offset?.[1] ?? 0] }) }} />
-            <input type="number" className={`${styles.number} ${styles.narrow}`} aria-label="Offset along v (mm)" step={1} value={snap.pick.offset?.[1] ?? 0}
-              onChange={(e) => { store.setPick({ offset: [snap.pick.offset?.[0] ?? 0, number(e.target.value) ?? 0] }) }} />
-            mm
-          </label>
           <div>
-            <button type="button" className={styles.plain} onClick={() => { store.setPick({ ...NO_SLICE, orientation: snap.pick.orientation }); store.setCursor(null) }}>Reset region</button>{' '}
-            <button type="button" className={styles.plain} title="Put the crosshair at the centre of the slices" onClick={() => { store.setCursor(null) }}>Centre crosshair</button>
+            <button type="button" className={styles.plain} onClick={() => { store.setFov(null) }}>Reset FOV</button>
           </div>
           <div className={styles.muted}>
             The box follows the phantom voxel grid. Each slab is {num(prescription.thickness)} mm thick ({['x', 'y', 'z'][normal]} voxel). A 3D sequence ignores the slices and is simulated on the whole phantom (bmc).
@@ -452,7 +419,7 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
         </button>
       </div>
       {run.kind === 'spectrum'
-        ? <SpectrumBody run={run} store={store} palette={palette} curve={view === 'asym' ? 'asym' : 'z'} />
+        ? <SpectrumBody key={run.resultKey} run={run} store={store} palette={palette} curve={view === 'asym' ? 'asym' : 'z'} />
         : <ImageBody run={run} snap={snap} store={store} palette={palette} view={view} phase={snap.phase} />}
       <div className={styles.footer}>
         <span title={run.params === undefined ? undefined : `${Object.entries(run.params.entries).map(([tissue, entry]) => `${tissue}: ${entry}`).join('\n')}`}>
@@ -473,40 +440,36 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
   )
 }
 
-/** Index of the slice of a stacked result nearest the crosshair (0 for a one-slice result). */
-function stackIndex(run: ImageRunRecord, cursor: Point3 | null): number {
-  const positions = run.slice?.positions
-  if (positions === undefined || positions.length < 2 || run.slice === undefined) return 0
-  const at = stackCursor({ slice: run.slice, grid: run.grid }, cursor)
-  return nearestPlane(positions, at[SLICE_ORIENTATIONS[run.slice.orientation].normal])
+function SliceReadout({ index, count, mm }: { index: number; count: number; mm: number | undefined }) {
+  return <span className={styles.mono} data-pulseos-sim-index={index}>Slice {index + 1}/{count}{mm === undefined ? '' : ` · ${signedMm(mm)} mm`} · Scroll to change</span>
 }
 
 function ImageBody({ run, snap, store, palette, view, phase }: { run: ImageRunRecord; snap: SimSnapshot; store: SimStore; palette: Palette; view: SimView; phase: boolean }) {
   const tissues = Object.entries(run.stats.tissueMeans).toSorted(([, a], [, b]) => b - a)
   const top = tissues[0]?.[1] ?? 1
   const count = run.grid.slices ?? 1
-  const index = stackIndex(run, snap.cursor)
+  const slice = run.slice
+  const positions = slice?.positions
+  const normal = SLICE_ORIENTATIONS[slice?.orientation ?? 'axial'].normal
+  const planes = snap.planes[run.resultKey] ?? (slice && stackCentre(slice))
+  const index = planes && positions?.length ? nearestPlane(positions, planes[normal]) : 0
+  const step: SliceStep = count > 1 && positions && planes ? direction => {
+    const next: Point3 = [...planes]
+    next[normal] = positions[Math.max(0, Math.min(count - 1, index + direction))]!
+    store.setPlanes(run.resultKey, next)
+  } : undefined
   return (
     <>
-      {count > 1 && run.slice?.positions !== undefined && (
+      {count > 1 && view !== 'image' && (
         <div className={styles.mapControls}>
-          <label className={styles.chipBox}>
-            slice
-            <input type="range" aria-label="Slice" min={0} max={count - 1} value={index}
-              onChange={(e) => {
-                const next = stackCursor({ slice: run.slice!, grid: run.grid }, snap.cursor)
-                next[SLICE_ORIENTATIONS[run.slice!.orientation].normal] = run.slice!.positions![Number(e.target.value)]!
-                store.setCursor(next)
-              }} />
-            <span className={styles.mono}>{index + 1}/{count} · {signedMm(run.slice.positions[index]!)} mm</span>
-          </label>
+          <SliceReadout index={index} count={count} mm={positions?.[index]} />
         </div>
       )}
       {view === 'signal'
-        ? <SignalView run={run} store={store} palette={palette} slice={index} />
+        ? <SignalView run={run} store={store} palette={palette} slice={index} step={step} />
         : count > 1 && view === 'image'
           ? <StackView run={run} snap={snap} store={store} palette={palette} phase={phase} />
-          : <ImageView run={run} store={store} palette={palette} mode={view === 'kspace' ? 'log' : phase ? 'phase' : 'magnitude'} slice={index} />}
+          : <ImageView key={run.resultKey + view} guides={snap.guides} run={run} store={store} palette={palette} mode={view === 'kspace' ? 'log' : phase ? 'phase' : 'magnitude'} slice={index} step={step} />}
       {tissues.length > 0 && (
         <table className={styles.tissues} aria-label="Mean signal per tissue">
           <tbody>
@@ -566,12 +529,14 @@ function SpectrumBody({ run, store, palette, curve }: { run: SpectrumRunRecord; 
   )
 }
 
-const PLOT = { left: 44, right: 16, top: 10, bottom: 30 }
+const PLOT = { left: 74, right: 16, top: 10, bottom: 30 }
 
-const nearestOffset = (spectrum: Spectrum, ppm: number) => [...spectrum.offsets.keys()].reduce((best, i) => (Math.abs(spectrum.offsets[i]! - ppm) < Math.abs(spectrum.offsets[best]! - ppm) ? i : best), 0)
+function nearestOffset(spectrum: Spectrum, indices: number[], ppm: number) {
+  return indices.reduce((best, i) => Math.abs(spectrum.offsets[i]! - ppm) < Math.abs(spectrum.offsets[best]! - ppm) ? i : best)
+}
 
 /**
- * One slice of a 3D phantom (a result of one slice has no slice slider), coloured by each voxel's Z (or MTRasym) at one offset. Hovering a
+ * One slice of a 3D phantom (scroll to change slices), coloured by each voxel's Z (or MTRasym) at one offset. Hovering a
  * voxel hands its own spectrum (its tissues' spectra mixed by their weights in it) to the plot.
  */
 function CestMapView({ run, store, palette, curve, onVoxel }: { run: SpectrumRunRecord; store: SimStore; palette: Palette; curve: SpectrumCurve; onVoxel: (voxel: HoveredVoxel | null) => void }) {
@@ -590,12 +555,22 @@ function CestMapView({ run, store, palette, curve, onVoxel }: { run: SpectrumRun
   const dims = parts === undefined ? undefined : mapDims(parts)
   const defaultSlice = useMemo(() => (parts === undefined ? 0 : busiestSlice(parts, (meanOf ?? []).map(n => names.indexOf(n)).filter(i => i >= 0))), [parts, meanOf, names])
   const slice = Math.min(pickedSlice ?? defaultSlice, (dims?.[2] ?? 1) - 1)
-  const offset = pickedOffset ?? (spectrum === undefined ? 0 : nearestOffset(spectrum, 3.5))
-  const map = useMemo(() => (parts === undefined || spectrum === undefined ? undefined : cestMap(spectrum, parts, slice, offset, curve)), [parts, spectrum, slice, offset, curve])
+  const sorted = useMemo(() => spectrum === undefined ? [] : spectrumIndices(spectrum, curve), [spectrum, curve])
+  const offset = spectrum === undefined || sorted.length === 0 ? undefined
+    : pickedOffset !== null && sorted.includes(pickedOffset) ? pickedOffset : nearestOffset(spectrum, sorted, 3.5)
+  const map = useMemo(() => (parts === undefined || spectrum === undefined || offset === undefined ? undefined : cestMap(spectrum, parts, slice, offset, curve)), [parts, spectrum, slice, offset, curve])
   // A slice is drawn at its physical aspect (coronal 216 x 180 mm is not square); a whole volume is axial, with square voxels.
   const aspect = run.slice !== undefined ? run.slice.fov[0] / run.slice.fov[1] : dims === undefined ? 1 : dims[0] / dims[1]
   const { width, height } = fitAspect({ width: size.width - 8, height: size.height - 8 }, aspect)
-  const oneSlice = dims?.[2] === 1
+  const depth = dims?.[2] ?? 1
+  const oneSlice = depth === 1
+  useSliceScroll(canvas, oneSlice ? undefined : direction => {
+    const next = Math.min(depth - 1, Math.max(0, slice + direction))
+    if (next !== slice) {
+      onVoxel(null)
+      setSlice(next)
+    }
+  })
   useEffect(() => {
     const element = canvas.current
     if (element === null || width === 0 || height === 0) return
@@ -627,25 +602,19 @@ function CestMapView({ run, store, palette, curve, onVoxel }: { run: SpectrumRun
     g.drawImage(bitmap, 0, 0, width, height)
   }, [map, width, height, palette])
   const what = curve === 'z' ? 'Z' : 'MTRasym'
-  const ppm = spectrum?.offsets[offset]
-  const sorted = spectrum === undefined ? [] : [...spectrum.offsets.keys()].toSorted((a, b) => spectrum.offsets[b]! - spectrum.offsets[a]!)
+  const ppm = offset === undefined ? undefined : spectrum?.offsets[offset]
+  const unavailable = spectrum !== undefined && offset === undefined
   return (
     <div className={styles.mapColumn}>
       <div className={styles.mapControls}>
         <label className={styles.chipBox}>
           offset
-          <select className={styles.select} aria-label="Map offset" value={offset} onChange={(e) => { setOffset(Number(e.target.value)) }}>
+          <select className={styles.select} aria-label="Map offset" disabled={offset === undefined} value={offset ?? ''} onChange={(e) => { setOffset(Number(e.target.value)) }}>
             {sorted.map(i => <option key={i} value={i}>{num(spectrum!.offsets[i]!)} ppm</option>)}
           </select>
         </label>
-        {!oneSlice && (
-          <label className={styles.chipBox}>
-            slice
-            <input type="range" aria-label="Slice" min={0} max={Math.max(0, (dims?.[2] ?? 1) - 1)} value={slice} disabled={dims === undefined}
-              onChange={(e) => { setSlice(Number(e.target.value)) }} />
-            <span className={styles.mono}>{slice + 1}/{dims?.[2] ?? 1}{run.slice?.positions?.[slice] === undefined ? '' : ` · ${signedMm(run.slice.positions[slice]!)} mm`}</span>
-          </label>
-        )}
+        {!oneSlice && !run.slice && <span className={styles.muted}>Whole volume · axial</span>}
+        {!oneSlice && <SliceReadout index={slice} count={depth} mm={run.slice?.positions?.[slice]} />}
         {map !== undefined && <span className={`${styles.mono} ${styles.muted}`}>{what} {curve === 'z' ? num(map.range[0]) : asPercent(map.range[0])} – {curve === 'z' ? num(map.range[1]) : asPercent(map.range[1])}</span>}
       </div>
       <div className={styles.canvasBox} ref={box}>
@@ -666,7 +635,8 @@ function CestMapView({ run, store, palette, curve, onVoxel }: { run: SpectrumRun
           }}
           onMouseLeave={() => { onVoxel(null) }}
         />
-        {map === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
+        {unavailable && <span className={styles.overlay}>No measured offsets for this map</span>}
+        {!unavailable && map === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
       </div>
     </div>
   )
@@ -778,6 +748,7 @@ function SpectrumView({ run, store, palette, curve, voxel }: { run: SpectrumRunR
         }}
         onMouseLeave={() => { setHover(null) }}
       />
+      {trace?.points.length === 0 && <span className={styles.overlay}>No measured points for {what}</span>}
       {hovered !== undefined && spectrum !== undefined && (
         <div className={styles.tooltip} style={{ left: Math.min(PLOT.left + hovered.x + 12, Math.max(0, width - 200)), top: 10 }} data-pulseos-sim-offset={num(hovered.ppm)}>
           <div className={styles.mono}>{num(hovered.ppm)} ppm</div>
@@ -796,17 +767,19 @@ function SpectrumView({ run, store, palette, curve, voxel }: { run: SpectrumRunR
   )
 }
 
-function ImageView({ run, store, palette, mode, slice = 0 }: { run: ImageRunRecord; store: SimStore; palette: Palette; mode: PixelMode; slice?: number }) {
+function ImageView({ guides, run, store, palette, mode, slice = 0, step }: { guides: SimSnapshot['guides']; run: ImageRunRecord; store: SimStore; palette: Palette; mode: PixelMode; slice?: number; step: SliceStep }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const part = mode === 'log' ? 'kspace' : 'image'
   const stored = store.loadedPart(run.resultKey, part)
   const array = useMemo(() => (stored === undefined ? undefined : sliceOf(stored, slice)), [stored, slice])
   const [box, size] = useSize<HTMLDivElement>()
   const canvas = useRef<HTMLCanvasElement>(null)
+  const { zoom, pan, setPan, reset } = useZoom(canvas, step)
+  const origin = part === 'kspace' ? run.grid.kspaceOrigin : undefined
   const aspect = part === 'image' ? run.grid.fov[0] / run.grid.fov[1] : run.grid.nx / run.grid.ny
   const { width, height } = fitAspect({ width: size.width - 8, height: size.height - 8 }, aspect)
   const [window, setWindow] = useState<[number, number]>([0, 1])
-  const drag = useRef<{ x: number; y: number; start: [number, number] } | null>(null)
+  const drag = useRef<{ x: number; y: number; start?: [number, number] } | null>(null)
   useEffect(() => { setWindow([0, 1]) }, [run.resultKey, mode])
   useEffect(() => {
     const element = canvas.current
@@ -821,30 +794,59 @@ function ImageView({ run, store, palette, mode, slice = 0 }: { run: ImageRunReco
     bitmap.height = array.rows
     bitmap.getContext('2d')!.putImageData(new ImageData(pixels(array, mode, window) as Uint8ClampedArray<ArrayBuffer>, array.cols, array.rows), 0, 0)
     g.imageSmoothingEnabled = false
-    g.drawImage(bitmap, 0, 0, width, height)
-  }, [array, width, height, mode, palette, window])
+    const w = width * zoom
+    const h = height * zoom
+    const left = (width - w) / 2 + pan.x
+    const top = (height - h) / 2 + pan.y
+    g.drawImage(bitmap, left, top, w, h)
+    if (origin && guides.lines) {
+      // The stored indices address sample centres, with row zero at the top.
+      const x = left + (origin[0] + 0.5) * w / array.cols
+      const y = top + (origin[1] + 0.5) * h / array.rows
+      g.fillStyle = '#e2b714'
+      g.fillRect(x - 0.5, top, 1, h)
+      g.fillStyle = '#30a46c'
+      g.fillRect(left, y - 0.5, w, 1)
+    }
+  }, [array, width, height, mode, palette, window, zoom, pan, origin, guides.lines])
   const what = part === 'kspace' ? 'k-space (log magnitude)' : mode === 'phase' ? 'image phase' : 'image magnitude'
   return (
-    <div className={styles.canvasBox} ref={box}>
-      <canvas ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} data-loaded={array === undefined ? 'false' : 'true'}
-        title="Right-drag for window/level"
-        onContextMenu={e => { e.preventDefault() }}
-        onPointerDown={e => {
-          if (e.button !== 2) return
-          e.currentTarget.setPointerCapture(e.pointerId)
-          drag.current = { x: e.clientX, y: e.clientY, start: window }
-        }}
-        onPointerMove={e => {
-          const d = drag.current
-          if (d) setWindow(dragWindow(d.start, [0, 1], e.clientX - d.x, e.clientY - d.y))
-        }}
-        onLostPointerCapture={() => { drag.current = null }}
-      />
-      {(window[0] !== 0 || window[1] !== 1) && (
-        <button type="button" className={styles.resetWindow} onClick={() => { setWindow([0, 1]) }}>Reset window</button>
-      )}
-      {array === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
-    </div>
+    <>
+      <div className={styles.mapControls}>
+        {part === 'kspace' && (origin
+          ? <label className={styles.chipBox}><input type="checkbox" checked={guides.lines} onChange={e => { store.setGuides({ ...guides, lines: e.target.checked }) }} />Reference lines (k = 0)</label>
+          : <span className={styles.muted}>No k-space origin recorded for this run</span>)}
+        <button type="button" className={styles.plain} onClick={reset}>Fit · {Number(zoom.toFixed(2))}×</button>
+        <span className={styles.muted}>Ctrl/⌘ + scroll to zoom · Shift-drag to pan</span>
+      </div>
+      <div className={styles.canvasBox} ref={box}>
+        <canvas ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} data-loaded={array === undefined ? 'false' : 'true'}
+          title="Right-drag for window/level"
+          onContextMenu={e => { e.preventDefault() }}
+          onPointerDown={e => {
+            if (e.shiftKey && e.button === 0) {
+              e.currentTarget.setPointerCapture(e.pointerId)
+              drag.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }
+              return
+            }
+            if (e.button !== 2) return
+            e.currentTarget.setPointerCapture(e.pointerId)
+            drag.current = { x: e.clientX, y: e.clientY, start: window }
+          }}
+          onPointerMove={e => {
+            const d = drag.current
+            if (!d) return
+            if (!d.start) setPan({ x: e.clientX - d.x, y: e.clientY - d.y })
+            else setWindow(dragWindow(d.start, [0, 1], e.clientX - d.x, e.clientY - d.y))
+          }}
+          onLostPointerCapture={() => { drag.current = null }}
+        />
+        {(window[0] !== 0 || window[1] !== 1) && (
+          <button type="button" className={styles.resetWindow} onClick={() => { setWindow([0, 1]) }}>Reset window</button>
+        )}
+        {array === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
+      </div>
+    </>
   )
 }
 
@@ -860,30 +862,35 @@ function StackView({ run, snap, store, palette, phase }: { run: ImageRunRecord; 
   const [window, setWindow] = useState<[number, number] | null>(null)
   useEffect(() => { setWindow(null) }, [run.resultKey, phase])
   if (volume === undefined) return <div className={styles.canvasBox}><span className={styles.overlay}><span className={styles.spinner} /></span></div>
-  const cursor = stackCursor({ slice: run.slice!, grid: run.grid }, snap.cursor)
+  const planes = snap.planes[run.resultKey] ?? volume.centre
   const { normal } = SLICE_ORIENTATIONS[run.slice!.orientation]
+  const index = voxelIndex(volume, normal, planes[normal])
+  const centre: Point3 = [...volume.centre]
+  centre[normal] = voxelCentre(volume, normal, index)
   return (
     <OrthoView
-      volume={volume} palette={palette} cursor={cursor} onCursor={(c) => { store.setCursor(c) }}
+      centre={centre} guides={snap.guides} onGuides={guides => { store.setGuides(guides) }}
+      volume={volume} palette={palette} planes={planes} onPlanes={next => { store.setPlanes(run.resultKey, next) }}
       window={window ?? range} onWindow={setWindow} range={range}
       label={`Simulated image ${phase ? 'phase' : 'magnitude'}, ${count} slices, r${run.rev}, ${run.phantom}`}
       valueText={phase ? (v) => `${num(v)} rad` : num}
       info={(
         <div className={`${styles.mono} ${styles.muted}`}>
-          slice {voxelIndex(volume, normal, cursor[normal]) + 1}/{count} of {run.slice!.orientation} · image {run.grid.nx}×{run.grid.ny} · acquisition FOV {num(run.grid.fov[0] * 1e3)} × {num(run.grid.fov[1] * 1e3)} mm
+          slice {index + 1}/{count} of {run.slice!.orientation} · image {run.grid.nx}×{run.grid.ny} · acquisition FOV {num(run.grid.fov[0] * 1e3)} × {num(run.grid.fov[1] * 1e3)} mm
         </div>
       )}
     />
   )
 }
 
-function SignalView({ run, store, palette, slice = 0 }: { run: ImageRunRecord; store: SimStore; palette: Palette; slice?: number }) {
+function SignalView({ run, store, palette, slice = 0, step }: { run: ImageRunRecord; store: SimStore; palette: Palette; slice?: number; step: SliceStep }) {
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const stored = store.loadedPart(run.resultKey, 'signal')
   const signal = useMemo(() => (stored === undefined ? undefined : sliceOf(stored, slice)), [stored, slice])
   const ids = store.adcIds(run.rev)
   const [box, size] = useSize<HTMLDivElement>()
   const canvas = useRef<HTMLCanvasElement>(null)
+  useSliceScroll(canvas, step)
   const [hover, setHover] = useState<{ line: number; x: number } | null>(null)
   const width = Math.max(0, Math.floor(size.width))
   const height = Math.max(0, Math.floor(size.height))

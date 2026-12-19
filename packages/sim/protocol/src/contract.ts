@@ -292,6 +292,8 @@ export interface SimGrid {
   ny: number
   /** Field of view in metres (x, y), from the k-space step. */
   fov: [number, number]
+  /** Zero frequency as [column, row] sample indices in the stored k-space array. May be fractional. */
+  kspaceOrigin?: [number, number]
   cartesian: boolean
   samplesPerAdc: number
   adcCount: number
@@ -449,6 +451,10 @@ export function parseSimulateReply(value: unknown): SimulateReply {
   } else {
     if (!isObject(stats) || typeof stats.signalPeak !== 'number' || !isObject(stats.tissueMeans)) throw new Error('simulate returned no valid stats')
     if (!isObject(grid) || typeof grid.nx !== 'number' || typeof grid.ny !== 'number') throw new Error('simulate returned no valid grid')
+    const origin = grid.kspaceOrigin
+    if (origin !== undefined && (!Array.isArray(origin) || origin.length !== 2 || !origin.every(Number.isFinite))) {
+      throw new Error('simulate returned an invalid kspaceOrigin')
+    }
   }
   if (value.params !== undefined) parseAppliedParams(value.params)
   if (value.slice !== undefined) parseAppliedSlice(value.slice)

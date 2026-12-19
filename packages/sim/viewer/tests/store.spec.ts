@@ -1,6 +1,6 @@
 /** The request the panel sends: the run route's query for the picks, and for a retry of a recorded run. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NO_SLICE, picksOf, prescriptionOf, SimStore, slicePicks } from '../src/client/store.ts'
+import { NO_SLICE, prescriptionOf, SimStore, slicePicks } from '../src/client/store.ts'
 
 let posted: URL[]
 
@@ -99,9 +99,14 @@ describe('slice stacks and regions', () => {
     expect(prescriptionOf({ ...NO_SLICE, orientation: 'sagittal', slices: 4 }, phantom, centres)).toMatchObject({ position: 1, fov: [216, 180], slices: 4, spacing: 2 })
   })
 
-  it('turns a prescription back into picks, defaults as null', () => {
-    expect(picksOf(prescriptionOf(NO_SLICE, phantom, centres), phantom, centres)).toEqual(NO_SLICE)
-    const dragged = { ...prescriptionOf(NO_SLICE, phantom, centres), position: -20.04, fov: [100.06, 216] as [number, number], offset: [12.02, 0] as [number, number], slices: 3, spacing: 4 }
-    expect(picksOf(dragged, phantom, centres)).toEqual({ orientation: null, slice: -20, fov: [100.1, 216], offset: [12, 0], slices: 3, spacing: 4 })
+  it('changes only the square crop and preserves the exact slice on reset', async () => {
+    const store = new SimStore('s1')
+    store.setPick({ slice: -11.125, orientation: 'coronal' })
+    store.setFov(100)
+    await store.simulate()
+    expect(Object.fromEntries(posted[0]!.searchParams)).toEqual({ sessionId: 's1', slice: '-11.125', orientation: 'coronal', fov: '100' })
+    store.setFov(null)
+    await store.simulate()
+    expect(Object.fromEntries(posted[1]!.searchParams)).toEqual({ sessionId: 's1', slice: '-11.125', orientation: 'coronal' })
   })
 })
