@@ -11,7 +11,7 @@ import type { Progress } from '@pulseos/sim-protocol'
 import { EngineConnection, EngineToolError, EngineUnavailableError } from '../src/engine.ts'
 import { launchSpec, type ConcreteEngine } from '../src/launch.ts'
 
-const fake: ConcreteEngine = { launcher: 'fake', image: '', gpu: null, command: [], project: null, script: null, device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null, exchange: false }
+const fake: ConcreteEngine = { launcher: 'fake', image: '', gpu: null, command: [], project: null, script: null, device: 'cpu', env: {}, memory: '1g', fakeDelayMs: 2, defaultPhantom: null, exchange: false, serverArgs: [], params: true }
 const SEQ = `[BLOCKS]\n 1 10 1 0 0 1 0 0\n 2 10 0 1 0 0 1 0\n 3 10 0 1 0 0 1 0\n 4 10 0 1 0 0 1 0\n 5 10 0 1 0 0 1 0\n\n[ADC]\n1 8 100 0 0 0\n`
 const key = (c: string) => c.repeat(64)
 
@@ -40,7 +40,7 @@ describe('engine connection over MCP stdio', () => {
     const progress: Progress[] = []
     const reply = await engine.simulate({ seqText: SEQ, seqHash: 'sha256:a', phantom: 'tubes', resultKey: key('a') },
       { signal: new AbortController().signal, timeoutMs: 20_000, onprogress: p => progress.push(p) })
-    if (reply.kind === 'spectrum') throw new Error('expected an image result')
+    if (reply.kind === 'spectrum' || reply.kind === 'dwi') throw new Error('expected an image result')
     expect(reply.grid).toMatchObject({ nx: 8, ny: 4 })
     expect(progress.map(p => p.done)).toEqual([1, 2, 3, 4])
     expect(progress.at(-1)!.total).toBe(4)

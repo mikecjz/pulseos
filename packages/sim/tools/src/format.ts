@@ -1,6 +1,6 @@
 /** Plain-text renderings of simulation runs for tool results and reference context. */
 import type { Library } from '@pulseos/sim-library'
-import { describeSlice, formatSimReference, type AppliedParams, type ImageRunRecord, type SimReferenceToken, type SimRunRecord, type SpectrumRunRecord } from '@pulseos/sim-protocol'
+import { describeSlice, formatSimReference, type AppliedParams, type DwiRunRecord, type ImageRunRecord, type SimReferenceToken, type SimRunRecord, type SpectrumRunRecord } from '@pulseos/sim-protocol'
 
 function round(value: number, digits = 3): string {
   return Number(value.toPrecision(digits)).toString()
@@ -45,6 +45,7 @@ export function describeOrigin(library: Library, entryIds: readonly string[]): s
 }
 
 function parametersLine(run: SimRunRecord, applied: AppliedParams | undefined, origin: string | undefined): string {
+  if (run.params === undefined && run.kind === 'dwi') return 'Parameters: the phantom\'s own tissue values (T1, T2, T2\', D); the DWI engine takes no parameter set.'
   if (run.params === undefined) return 'Parameters: not recorded (this run predates parameter sets).'
   const byEntry = new Map<string, string[]>()
   for (const [tissue, entry] of Object.entries(run.params.entries)) byEntry.set(entry, [...byEntry.get(entry) ?? [], tissue])
@@ -72,7 +73,7 @@ function ignoredPoolsLine(run: SimRunRecord): string[] {
 export function summarize(run: SimRunRecord, options: SummaryOptions): string {
   const total = run.timing.totalMs ?? Object.values(run.timing).reduce((a, b) => a + b, 0)
   const head = `Simulation ${runReference(run, options.defaultEngine)}: r${run.rev} (${run.seq}) on phantom ${run.phantom} with ${run.engine} ${run.engineVersion}, ${run.device}, ${run.cached ? 'from cache' : ms(total)}.`
-  const lines = [head, parametersLine(run, options.applied, options.origin), ...ignoredPoolsLine(run), ...(run.slice === undefined ? [] : [`Slice: ${describeSlice(run.slice)}, ${round(run.slice.thickness)} mm thick (position from the phantom centre along the slice normal).`]), ...(run.kind === 'spectrum' ? spectrumLines(run, options) : imageLines(run, options))]
+  const lines = [head, parametersLine(run, options.applied, options.origin), ...ignoredPoolsLine(run), ...(run.slice === undefined ? [] : [`Slice: ${describeSlice(run.slice)}, ${round(run.slice.thickness)} mm thick (position from the phantom centre along the slice normal).`]), ...(run.kind === 'spectrum' ? spectrumLines(run, options) : run.kind === 'dwi' ? dwiLines(run, options) : imageLines(run, options))]
   if (run.warnings.length > 0) lines.push(`Warnings: ${run.warnings.join('; ')}.`)
   return lines.join('\n')
 }
@@ -115,12 +116,53 @@ function imageLines(run: ImageRunRecord, options: SummaryOptions): string[] {
       lines.push(`Largest contrast: ${bright[0]}/${dark[0]} = ${round(bright[1] / Math.max(dark[1], 1e-12))}.`)
     }
   }
-  if (options.previous !== undefined && options.previous.kind !== 'spectrum') {
+  if (options.previous !== undefined && options.previous.kind !== 'spectrum' && options.previous.kind !== 'dwi') {
     const before = options.previous.stats.tissueMeans
     const changes = tissues.filter(([name]) => before[name] !== undefined && before[name] > 0)
       .map(([name, value]) => `${name} ${round(before[name]!)} -> ${round(value)} (${value >= before[name]! ? '+' : ''}${round((value / before[name]! - 1) * 100, 2)}%)`)
     if (changes.length > 0) lines.push(`Compared with r${options.previous.rev} on the same phantom: ${changes.join(', ')}.`)
   }
+  return lines
+}
+
+const signedMm = (v: number) => `${v > 0 ? '+' : ''}${round(v)} mm`
+const opt = (v: number | null | undefined, f: (x: number) => string) => (v === null || v === undefined ? '-' : f(v))
+
+const adcOf = (r: DwiRunRecord, roi: string) => r.dwi.metrics.find(m => m.roi === roi && m.adcTotal !== undefined)?.adcTotal
+
+function dwiLines(run: DwiRunRecord, options: SummaryOptions): string[] {
+  const d = run.dwi
+  const sl = d.sequenceSlice
+  const where = sl.index === null ? signedMm(sl.positionMm) : `${signedMm(sl.positionMm)} (index ${sl.index} of ${sl.positionsMm.map(signedMm).join(', ')})`
+  const lines = [
+    `DWI, spin echo (MRzero for encoding and relaxation, Bloch-computed weights for the selective RF and fat-sat)${run.routed === 'diffusion' ? '; routed here automatically because the sequence has diffusion weighting' : ''}.`,
+    `Sequence slice ${where}, RF convention ${d.convention}, B0 ${d.b0}; recon ${d.matrix}^2 over ${round(d.fovMm)} mm (NUFFT on the designed k-space).`,
+    `Timing measured from the sequence: TR ${round(d.measured.trS)} s, TE ${round(d.measured.teS * 1e3)} ms${Math.abs(d.measured.teEchoS - d.measured.teS) > 1e-4 ? ` (k-space centre at ${round(d.measured.teEchoS * 1e3)} ms)` : ''}, `
+      + `prep TI ${opt(d.measured.prepTiS, v => `${round(v * 1e3)} ms`)}, prep period ${opt(d.measured.prepPeriodS, v => `${round(v)} s`)}, ${d.measured.dummyShots} dummy shot${d.measured.dummyShots === 1 ? '' : 's'}.`,
+  ]
+  const byB = d.bValues.map((b) => {
+    const gs = d.groups.filter(g => g.b === b)
+    return `b ${round(b)} (${gs.length} direction${gs.length === 1 ? '' : 's'}, measured ${gs.map(g => round(g.bComputed, 4)).join('/')})`
+  })
+  lines.push(`Groups: ${byB.join('; ')}; ${d.groups[0]?.interleaves ?? 0} interleave${d.groups[0]?.interleaves === 1 ? '' : 's'} each.${d.bValues.length < d.allBValues.length ? ` Simulated ${d.bValues.length} of the sequence's b-values (${d.allBValues.map(v => round(v)).join(', ')}).` : ''}`)
+  lines.push(`Sources: ${d.sources.join(', ')} (in_fov alone is the alias-free reference).`)
+  if (d.metrics.length > 0) {
+    lines.push('| b | ROI | NRMSE vs in-FOV % | alias % | trace in-FOV (truth) | ADC total / in-FOV / truth (1e-3 mm²/s) |', '|---|---|---|---|---|---|')
+    for (const m of d.metrics) {
+      const adc = m.adcTotal === undefined ? '-' : `${round(m.adcTotal, 4)} / ${round(m.adcInFov!, 4)} / ${round(m.adcTruth!, 4)}`
+      lines.push(`| ${round(m.b)} | ${m.roi} | ${round(m.nrmseInFovPct)} | ${opt(m.aliasPct, v => round(v))} | ${round(m.traceInFov)} (${round(m.traceTruth)}) | ${adc} |`)
+    }
+  }
+  const prev = options.previous?.kind === 'dwi' ? options.previous : undefined
+  if (prev !== undefined) {
+    const changes = d.rois.flatMap((roi) => {
+      const [a, b] = [adcOf(prev, roi), adcOf(run, roi)]
+      return a === undefined || b === undefined ? [] : [`${roi} ${round(a, 4)} -> ${round(b, 4)}`]
+    })
+    if (changes.length > 0) lines.push(`ADC compared with r${prev.rev} on the same phantom: ${changes.join(', ')}.`)
+  }
+  lines.push(`QC: MRzero k-space vs gradient integral ${d.kRelativeErrorMax.toExponential(1)} (should be < 2e-3). The truth is the ideal image of this excitation (it includes the weights), so NRMSE vs in-FOV measures aliasing, not resolution.`)
+  lines.push('Limits: one slice, noise-free, uniform coil, no eddy currents/GIRF, assumed B0.')
   return lines
 }
 

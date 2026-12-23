@@ -24,6 +24,24 @@ const landlockAbi = Number(spawnSync(join(repo, 'python/.venv/bin/python'), ['-c
 const managedEngine = (id: string, fake: FakeProject) =>
   `      ${id}:\n        launcher: local\n        project: ${JSON.stringify(fake.project)}\n        script: ${fake.script}\n        defaultPhantom: tubes\n        env: { FAKE_PHANTOMS: ${JSON.stringify(fake.phantomDir)} }\n`
 
+// Minimal spin echo for routing. The fake MCP engine supplies the b/direction groups.
+const DIFFUSION = `import math
+import pypulseq as pp
+
+SEQUENCE = "dwi"
+PARAMS = {}
+
+def build(b, p):
+    exc = pp.make_block_pulse(flip_angle=math.pi / 2, duration=1e-3, use="excitation", system=b.system)
+    ref = pp.make_block_pulse(flip_angle=math.pi, duration=1e-3, use="refocusing", system=b.system)
+    g = pp.make_trapezoid("x", amplitude=900000, flat_time=0.025, system=b.system)
+    b.block("excite", rf=exc)
+    b.block("encode", gx=g)
+    b.block("refocus", rf=ref)
+    b.block("decode", gx=g)
+    b.block("readout", adc=pp.make_adc(num_samples=16, duration=0.0016, system=b.system))
+`
+
 const INLINE_POOLS = 'water_pool: {f: 1, t1: 1, t2: 0.1}\nmt_pool: {f: 0.1, t1: 1, t2: 1e-5, k: 20, dw: 0}\ncest_pool:\n  amide: {f: 0.001, t1: 1, t2: 0.1, k: 30, dw: 3.5}\nb0: 3\n'
 
 describe.skipIf(executablePath === undefined)('simulation page in dsh web', () => {
@@ -67,6 +85,8 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
       { text: 'That simulation failed.' },
       { tool: 'sim_run', input: { phantom: 'tubes', params_yaml: INLINE_POOLS, params_name: 'inline-pools', cause: 'a set with exchange pools' } },
       { text: 'Simulated with exchange pools.' },
+      { tool: 'seq_edit_recipe', input: { source: DIFFUSION, cause: 'build diffusion spin echo' } },
+      { text: 'Built diffusion sequence.' },
     ])
     scratch = mkdtempSync(join(tmpdir(), 'pulseos-sim-web-'))
     // Two managed local engines on fake uv projects: `managed` sets up in about 2.5 s, `slowly` takes a minute (to cancel).
@@ -79,7 +99,7 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     const overlay = join(scratch, 'test.patch.yml')
     writeFileSync(overlay, `- id: pulseos-seq-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    confine: ${landlockAbi >= 4}\n`
       + `- id: pulseos-sim-service\n  config:\n    dataDir: ${JSON.stringify(join(scratch, 'data'))}\n    defaultEngine: fake\n    defaultPhantom: tubes\n    uv: ${JSON.stringify(quick.uv)}\n    libraryBaseUrl: http://127.0.0.1:1\n    defaultParams: { brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: brainweb-3t-wm, brain-cest: brainweb-3t }\n    engines:\n`
-      + `      fake:\n        launcher: fake\n        fakeDelayMs: 40\n      exchanging:\n        launcher: fake\n        fakeDelayMs: 40\n        exchange: true\n${managedEngine('managed', quick)}${managedEngine('slowly', slow)}      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
+      + `      mrzero-dwi:\n        launcher: fake\n      fake:\n        launcher: fake\n        fakeDelayMs: 40\n      exchanging:\n        launcher: fake\n        fakeDelayMs: 40\n        exchange: true\n${managedEngine('managed', quick)}${managedEngine('slowly', slow)}      down:\n        launcher: local\n        command: [${JSON.stringify(join(scratch, 'no-such-engine'))}]\n`
       + `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(scratch, 'Documents'))}\n`)
     child = spawn(process.execPath, [join(repo, 'scripts/dsh.mjs'), 'web', '--patch', overlay, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
       env: { ...process.env, DSH_HOME: join(scratch, 'home'), DEEPSEEK_BASE_URL: llm.url, DEEPSEEK_API_KEY: 'mock-key' },
@@ -504,6 +524,52 @@ describe.skipIf(executablePath === undefined)('simulation page in dsh web', () =
     expect(await panel().textContent()).toContain('params inline-pools (inline)')
     expect(await panel().textContent()).not.toContain('⚠')
     await shot('15-ignored-pools')
+  }, 90_000)
+
+  it('routes a diffusion revision and displays quantitative and complex planes in the image viewer', async () => {
+    await say('Build a diffusion spin echo')
+    await page.getByText('Built diffusion sequence.').waitFor({ timeout: 60_000 })
+    const engine = panel().getByRole('combobox', { name: 'Engine' })
+    await engine.selectOption({ label: 'DWI (auto)' }, { timeout: 10_000 })
+    expect(await panel().getByLabel('Parameter set').count()).toBe(0)
+    const bValues = panel().getByLabel('b-values', { exact: true })
+    await bValues.pressSequentially('0,800')
+    expect(await bValues.inputValue()).toBe('0,800')
+    await bValues.fill('800')
+    const simulate = panel().getByRole('button', { name: '▶ Simulate', exact: true })
+    const request = page.waitForRequest(r => r.url().includes('/api/pulseos.sim.run'))
+    await simulate.click()
+    expect(new URL((await request).url()).searchParams.has('engine')).toBe(false)
+    const canvas = panel().locator('canvas[data-loaded="true"]')
+    await panel().locator('[data-pulseos-sim-dwi]').waitFor({ timeout: 20_000 })
+    await expect.poll(() => canvas.getAttribute('aria-label')).toContain('800 trace')
+    await panel().getByRole('tab', { name: 'ADC', exact: true }).click()
+    await panel().getByText(/ADC needs two/).waitFor()
+    await panel().getByRole('button', { name: 'Simulate all b-values' }).click()
+    await expect.poll(() => canvas.getAttribute('aria-label'), { timeout: 15_000 }).toContain('ADC (total)')
+    await panel().getByRole('button', { name: 'truth', exact: true }).click()
+    await expect.poll(() => canvas.getAttribute('aria-label')).toContain('ADC (truth)')
+    expect(await panel().getByRole('table', { name: /DWI metrics/ }).locator('tbody tr').count()).toBe(2)
+    await shot('16-dwi-adc')
+    const box = (await canvas.boundingBox())!
+    await page.mouse.move(box.x + 40, box.y + 40)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(box.x + 80, box.y + 80)
+    await page.mouse.up({ button: 'right' })
+    await panel().getByRole('button', { name: 'Reset window' }).click()
+    await canvas.dispatchEvent('wheel', { deltaY: -100, ctrlKey: true })
+    await panel().getByRole('button', { name: 'Fit · 2×' }).click()
+    await panel().getByRole('tab', { name: 'b / direction' }).click()
+    await panel().getByLabel('b and direction').selectOption('2')
+    await panel().getByLabel('Source', { exact: true }).selectOption('1')
+    await expect.poll(() => canvas.getAttribute('aria-label')).toMatch(/Magnitude, b 800 direction 1 .*outer_body/)
+    await panel().getByRole('button', { name: '∠' }).click()
+    await expect.poll(() => canvas.getAttribute('aria-label')).toContain('Phase')
+    await panel().getByRole('tab', { name: /Alias/ }).click()
+    await expect.poll(() => canvas.getAttribute('aria-label')).toContain('× 10')
+    await panel().getByRole('combobox', { name: 'Revision' }).selectOption('1')
+    await panel().getByRole('combobox', { name: 'Parameter set' }).waitFor()
+    expect(await bValues.count()).toBe(0)
   }, 90_000)
 
   it('follows DSH switching to light mode', async () => {

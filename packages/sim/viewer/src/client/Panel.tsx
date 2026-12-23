@@ -1,12 +1,14 @@
 /** The Simulation page body. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ParamSetInfo } from '@pulseos/sim-library'
-import { describeSlice, MAX_SLICES, SLICE_ORIENTATION_IDS, SLICE_ORIENTATIONS, type ImageRunRecord, type PhantomInfo, type SimJob, type SimRunRecord, type SliceOrientation, type SpectrumRunRecord } from '@pulseos/sim-protocol'
+import { describeSlice, DWI_ENGINE, MAX_SLICES, parseBValues, SLICE_ORIENTATION_IDS, SLICE_ORIENTATIONS, type DwiRunRecord, type ImageRunRecord, type PhantomInfo, type SimJob, type SimRunRecord, type SliceOrientation, type SpectrumRunRecord } from '@pulseos/sim-protocol'
 import type { SimPanelState } from '../routes.ts'
-import { busiestSlice, cestMap, complexValues, DARK, fitAspect, LIGHT, linePeak, mapDims, num, pixels, signalEnvelope, sliceOf, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
-import { autoWindow, dragWindow, nearestPlane, previewSlabs, stackCursor, stackVolume, voxelIndex, type Point3, type Region, type Volume } from './ortho.ts'
+import { busiestSlice, cestMap, complexValues, DARK, fitAspect, LIGHT, linePeak, mapDims, num, signalEnvelope, sliceOf, spectrumOf, spectrumTrace, voxelAtPoint, voxelSpectrum, voxelWeights, type Palette, type PixelMode, type Spectrum, type SpectrumCurve, type TissueSpectra } from './draw.ts'
+import { autoWindow, nearestPlane, previewSlabs, stackCursor, stackVolume, voxelIndex, type Point3, type Region, type Volume } from './ortho.ts'
+import { DwiBody } from './DwiBody.tsx'
+import { ImageCanvas, prepareCanvas, useSize } from './ImageCanvas.tsx'
 import { OrthoView } from './OrthoView.tsx'
-import { defaultParams, exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, phantomInfo, picksOf, poolsText, prescriptionOf, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
+import { defaultParams, exchangeNote, isVolume, NO_SLICE, paramChoices, phantomChoices, phantomInfo, picksOf, poolsText, prescriptionOf, selectedEngine, shownRun, slicePicks, targetRev, type PartArray, type SimSnapshot, type SimStore, type SimView } from './store.ts'
 import type { SchemeSource } from './theme.ts'
 import styles from './panel.module.css'
 
@@ -25,35 +27,7 @@ export interface PanelProps {
 
 const IMAGE_VIEWS: [SimView, string][] = [['image', 'Image'], ['kspace', 'k-space'], ['signal', 'Signal']]
 const SPECTRUM_VIEWS: [SimView, string][] = [['zspec', 'Z-spectrum'], ['asym', 'MTRasym']]
-
-function useSize<T extends HTMLElement>(): [React.RefObject<T>, { width: number; height: number }] {
-  const ref = useRef<T>(null)
-  const [size, setSize] = useState({ width: 0, height: 0 })
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (element === null) return
-    const observer = new ResizeObserver(([entry]) => {
-      const box = entry!.contentRect
-      setSize(s => (s.width === box.width && s.height === box.height ? s : { width: box.width, height: box.height }))
-    })
-    observer.observe(element)
-    return () => { observer.disconnect() }
-  }, [])
-  return [ref, size]
-}
-
-function prepareCanvas(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
-  const dpr = window.devicePixelRatio || 1
-  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-    canvas.width = Math.round(width * dpr)
-    canvas.height = Math.round(height * dpr)
-    canvas.style.width = `${width}px`
-    canvas.style.height = `${height}px`
-  }
-  const g = canvas.getContext('2d')
-  g?.setTransform(dpr, 0, 0, dpr, 0, 0)
-  return g
-}
+const DWI_VIEWS: [SimView, string][] = [['trace', 'Trace'], ['adc', 'ADC'], ['groups', 'b / direction'], ['alias', 'Alias ×10']]
 
 const seconds = (ms: number | undefined) => (ms === undefined ? '?' : ms >= 1000 ? `${num(ms / 1000)} s` : `${Math.round(ms)} ms`)
 
@@ -93,7 +67,7 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
   const run = shownRun(snap)
   const wantedRev = state === null ? null : snap.viewerRev ?? state.revisions.at(-1)?.rev ?? null
   const job = state?.jobs.find(j => j.state === 'running') ?? state?.jobs[0] ?? null
-  const engineId = snap.pick.engine ?? state?.defaults.engine ?? ''
+  const engineId = selectedEngine(snap)
   const engine = state?.engines.find(e => e.id === engineId) ?? null
   const jobEngine = job === null ? null : state?.engines.find(e => e.id === job.engine) ?? null
   const failure = state?.lastFailure !== null && state?.lastFailure !== undefined && state.lastFailure.afterRuns === state.runs.length && job === null
@@ -141,14 +115,16 @@ export function Panel({ sessionId, store, actions, scheme }: PanelProps) {
       {failure !== null && failure.error.kind !== 'unavailable' && (
         <div className={styles.bannerBad} role="alert" data-pulseos-sim-failed="">
           <span>Simulation of r{failure.rev} on {failure.phantom}{failure.params !== undefined && failure.params !== defaultParams(state!, failure.phantom, failure.engine) ? ` with ${failure.params}` : ''} {failure.error.kind === 'cancelled' ? 'was cancelled' : `failed (${failure.error.kind})`}: {failure.error.message}</span>
-          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: failure.rev, phantom: failure.phantom, engine: failure.engine, params: failure.params ?? null, ...slicePicks(failure.settings) }) }}>Retry</button>
+          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: failure.rev, phantom: failure.phantom, engine: failure.engine, params: failure.params ?? null, ...(failure.engine === DWI_ENGINE ? { settingsFrom: failure.id } : slicePicks(failure.settings)) }) }}>Retry</button>
         </div>
       )}
       {run !== null && wantedRev !== null && run.rev !== wantedRev && job === null && (
         <div className={styles.bannerInfo} data-pulseos-sim-stale="">
           <span className={styles.badge}>stale</span>
           {snap.viewerRev === null ? 'The sequence changed since this run' : 'The Sequence tab shows another revision than this run'} (r{run.rev} → r{wantedRev}).
-          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate({ rev: wantedRev, phantom: run.phantom, engine: run.engine, params: run.params?.set ?? null, ...slicePicks(run.settings) }) }}>Simulate r{wantedRev}</button>
+          <button type="button" className={styles.linkButton} onClick={() => { void store.simulate(run.kind === 'dwi' || state?.diffusionRev === wantedRev
+            ? { rev: wantedRev, engine: null, phantom: null, params: null, bValues: '', ...NO_SLICE }
+            : { rev: wantedRev, phantom: run.phantom, engine: run.engine, params: run.params?.set ?? null, ...slicePicks(run.settings) }) }}>Simulate r{wantedRev}</button>
         </div>
       )}
       {state !== null && planning(snap, state)
@@ -167,25 +143,28 @@ function SetOption({ set, isDefault }: { set: ParamSetInfo; isDefault: boolean }
 
 /** The engine, phantom ID and listed phantom the toolbar has chosen. */
 function chosenPhantom(snap: SimSnapshot, state: SimPanelState): { engineId: string; phantom: string; info: PhantomInfo | undefined } {
-  const engineId = snap.pick.engine ?? state.defaults.engine
+  const engineId = selectedEngine(snap)
   const phantom = snap.pick.phantom ?? state.engines.find(e => e.id === engineId)?.defaultPhantom ?? state.defaults.phantom
   return { engineId, phantom, info: phantomInfo(state, engineId, phantom) }
 }
 
 /** Whether the page shows the planning view: a 3D phantom is chosen, and the user picked Plan (or there is no run yet). */
 function planning(snap: SimSnapshot, state: SimPanelState): boolean {
-  if (!isVolume(chosenPhantom(snap, state).info)) return false
+  if (selectedEngine(snap) === DWI_ENGINE || !isVolume(chosenPhantom(snap, state).info)) return false
   return (snap.mode ?? (state.runs.length === 0 && state.revisions.length > 0 ? 'plan' : 'result')) === 'plan'
 }
 
 function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPanelState; store: SimStore; busy: boolean }) {
   const latest = state.revisions.at(-1)
-  const engineId = snap.pick.engine ?? state.defaults.engine
+  const engineId = selectedEngine(snap)
   const phantoms = phantomChoices(state, engineId)
   const engine = state.engines.find(e => e.id === engineId)
   const phantom = snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom
   const info = phantomInfo(state, engineId, phantom)
-  const params = snap.pick.params ?? defaultParams(state, phantom, engineId) ?? ''
+  const dwi = engineId === DWI_ENGINE
+  const autoDwi = state.diffusionRev === targetRev(snap)
+  const takesParams = engine?.params !== false
+  const params = takesParams ? snap.pick.params ?? defaultParams(state, phantom, engineId) ?? '' : ''
   const choices = paramChoices(state, phantom, engine, snap.showExchangeSets, params)
   const note = exchangeNote(state, engine, params)
   const dot = engine?.status === 'ready' ? styles.ok : engine?.status === 'unavailable' ? styles.bad : engine?.status === 'starting' || engine?.status === 'setup' ? styles.chg : styles.faintDot
@@ -205,7 +184,7 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
           {phantoms.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
         </select>
       </label>
-      <label className={styles.chipBox}>
+      {takesParams && <label className={styles.chipBox}>
         params
         <select className={styles.select} aria-label="Parameter set" value={params} onChange={(e) => { store.setPick({ params: e.target.value }) }}>
           {params === '' && <option value="" disabled>choose a set</option>}
@@ -216,8 +195,8 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
             </optgroup>
           )}
         </select>
-      </label>
-      {choices.exchangeCount > 0 && (
+      </label>}
+      {choices.exchangeCount > 0 && takesParams && (
         <button type="button" className={snap.showExchangeSets ? `${styles.plain} ${styles.on}` : styles.plain} aria-pressed={snap.showExchangeSets}
           title={`Show the parameter sets with MT or CEST pools; ${engineId} simulates their water pool only`} onClick={() => { store.toggleExchangeSets() }}>
           MT/CEST sets ({choices.exchangeCount})
@@ -226,8 +205,9 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
       {note !== null && <span className={styles.note}>{note}</span>}
       <label className={styles.chipBox} title={engine?.info ? `${engine.info.title} ${engine.info.engineVersion} · ${engine.info.device}${engine.info.gpu ? ` (${engine.info.gpu})` : ''} · ${engine.info.license}` : `${engineId}: ${engine?.status === 'setup' ? 'setting up (first run)' : engine?.status ?? 'unknown'} (starts on the first simulation)`}>
         <span className={`${styles.dot} ${dot}`} aria-label={`engine ${engine?.status ?? 'unknown'}`} />
-        <select className={styles.select} aria-label="Engine" value={engineId} onChange={(e) => { store.setPick({ engine: e.target.value, phantom: null, params: null, ...NO_SLICE }) }}>
-          {state.engines.map(e => <option key={e.id} value={e.id}>{e.id}{e.info ? ` ${e.info.device}` : ''}</option>)}
+        <select className={styles.select} aria-label="Engine" value={snap.pick.engine === null && autoDwi ? '' : engineId} onChange={(e) => { store.setPick({ engine: e.target.value || null, phantom: null, params: null, ...NO_SLICE }) }}>
+          {autoDwi && <option value="">DWI (auto)</option>}
+          {state.engines.filter(e => e.id !== DWI_ENGINE || (!autoDwi && dwi)).map(e => <option key={e.id} value={e.id}>{e.id}{e.info ? ` ${e.info.device}` : ''}</option>)}
         </select>
       </label>
       {engine && engine.phantoms === null && engine.status !== 'unavailable' && (
@@ -236,9 +216,10 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
           {engine.status === 'stopped' ? 'Load phantoms' : 'Loading phantoms…'}
         </button>
       )}
-      {isVolume(info) && <SliceControls pick={snap.pick} phantom={info} store={store} />}
+      {!dwi && isVolume(info) && <SliceControls pick={snap.pick} phantom={info} store={store} />}
+      {dwi && <DwiControls snap={snap} store={store} />}
       <span className={styles.spacer} />
-      {isVolume(info) && (
+      {!dwi && isVolume(info) && (
         <span className={`${styles.segmented} ${styles.modeSwitch}`} role="tablist" aria-label="Page">
           <button type="button" role="tab" aria-selected={planning(snap, state)} className={planning(snap, state) ? styles.on : ''} title="Place the slices on the phantom"
             onClick={() => { store.setMode('plan') }}>Plan</button>
@@ -246,11 +227,35 @@ function Toolbar({ snap, state, store, busy }: { snap: SimSnapshot; state: SimPa
             title={state.runs.length === 0 ? 'No simulation yet' : 'Show the simulation result'} onClick={() => { store.setMode('result') }}>Result</button>
         </span>
       )}
-      <button type="button" className={styles.primary} disabled={latest === undefined || params === ''} onClick={() => { void store.simulate() }}
+      <button type="button" className={styles.primary} disabled={latest === undefined || (takesParams && params === '')} onClick={() => { void store.simulate() }}
         title={busy ? 'Queue another simulation' : 'Simulate the chosen revision'}>
         ▶ Simulate
       </button>
     </div>
+  )
+}
+
+function DwiControls({ snap, store }: { snap: SimSnapshot; store: SimStore }) {
+  const { pick } = snap
+  const last = snap.state?.runs.findLast(r => r.kind === 'dwi' && r.rev === targetRev(snap))
+  const positions = last?.kind === 'dwi' ? last.dwi.sequenceSlice.positionsMm : []
+  let error
+  try { parseBValues(pick.bValues) } catch (e) { error = (e as Error).message }
+  return (
+    <>
+      <label className={styles.chipBox} title="Nearest slice in the sequence, in mm">
+        Slice (mm)
+        <input type="number" step="any" className={styles.number} aria-label="Sequence slice (mm)" placeholder="centre"
+          list="dwi-slices" value={pick.slice ?? ''} onChange={e => { store.setPick({ slice: number(e.target.value) }) }} />
+        <datalist id="dwi-slices">{positions.map(mm => <option key={mm} value={mm} />)}</datalist>
+      </label>
+      <label className={styles.chipBox} title={error ?? 'b-values in s/mm², comma-separated. Blank uses all on GPU or the lowest and highest on CPU.'}>
+        b-values
+        <input className={styles.select} aria-label="b-values" aria-invalid={!!error} placeholder="default" value={pick.bValues ?? ''} size={12}
+          onChange={e => { store.setPick({ bValues: e.target.value }) }} />
+      </label>
+      {error && <span role="alert" className={styles.chg}>{error}</span>}
+    </>
   )
 }
 
@@ -405,11 +410,13 @@ function EmptyState({ snap, store, running }: { snap: SimSnapshot; store: SimSto
     )
   }
   const latest = state.revisions.at(-1)!
-  const engine = state.engines.find(e => e.id === (snap.pick.engine ?? state.defaults.engine))
+  const engine = state.engines.find(e => e.id === selectedEngine(snap))
   return (
     <div className={styles.empty} data-pulseos-sim-empty="no-run">
       <div className={styles.emptyTitle}>{running ? 'Simulating…' : 'No simulation yet'}</div>
-      <div className={styles.muted}>Simulate the sequence on a digital phantom to see the image, k-space and ADC signal, or a CEST sequence on the bmc engine to see its Z-spectrum. Ask in chat, or:</div>
+      <div className={styles.muted}>{engine?.id === DWI_ENGINE
+        ? 'Diffusion detected. Simulate a sequence slice to see trace, ADC and aliasing by source.'
+        : 'Simulate the sequence on a digital phantom to see the image, k-space and ADC signal, or a CEST sequence on the bmc engine to see its Z-spectrum. Ask in chat, or:'}</div>
       {!running && (
         <button type="button" className={styles.primary} onClick={() => { void store.simulate() }}>
           Simulate r{targetRev(snap) ?? latest.rev} on {snap.pick.phantom ?? engine?.defaultPhantom ?? state.defaults.phantom}
@@ -419,10 +426,17 @@ function EmptyState({ snap, store, running }: { snap: SimSnapshot; store: SimSto
   )
 }
 
+function dwiFooter(run: DwiRunRecord): string {
+  const d = run.dwi
+  const m = d.measured
+  return `slice ${signedMm(d.sequenceSlice.positionMm)} mm · ${d.matrix}² over ${num(d.fovMm)} mm · ${d.convention} · B0 ${d.b0} · TR ${num(m.trS)} s · TE ${num(m.teS * 1e3)} ms`
+    + `${m.prepTiS === null ? '' : ` · prep TI ${num(m.prepTiS * 1e3)} ms / ${num(m.prepPeriodS ?? Number.NaN)} s`} · k err ${d.kRelativeErrorMax.toExponential(1)}`
+}
+
 function Result({ run, state, snap, store, actions, palette }: { run: SimRunRecord; state: SimPanelState; snap: SimSnapshot; store: SimStore; actions: PanelActions; palette: Palette }) {
   const [referenced, setReferenced] = useState<string | null>(null)
   // The view tabs follow the kind of the shown run; a view of the other kind falls back to the first tab.
-  const views = run.kind === 'spectrum' ? SPECTRUM_VIEWS : IMAGE_VIEWS
+  const views = run.kind === 'spectrum' ? SPECTRUM_VIEWS : run.kind === 'dwi' ? DWI_VIEWS : IMAGE_VIEWS
   const view = views.some(([id]) => id === snap.view) ? snap.view : views[0]![0]
   return (
     <div className={styles.result}>
@@ -439,7 +453,7 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
             <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? styles.on : ''} onClick={() => { store.setView(id) }}>{label}</button>
           ))}
         </span>
-        {view === 'image' && (
+        {(view === 'image' || view === 'groups') && (
           <span className={styles.segmented} aria-label="Image component">
             <button type="button" aria-pressed={!snap.phase} className={snap.phase ? '' : styles.on} onClick={() => { if (snap.phase) store.togglePhase() }}>|M|</button>
             <button type="button" aria-pressed={snap.phase} className={snap.phase ? styles.on : ''} onClick={() => { if (!snap.phase) store.togglePhase() }}>∠</button>
@@ -453,15 +467,19 @@ function Result({ run, state, snap, store, actions, palette }: { run: SimRunReco
       </div>
       {run.kind === 'spectrum'
         ? <SpectrumBody run={run} store={store} palette={palette} curve={view === 'asym' ? 'asym' : 'z'} />
-        : <ImageBody run={run} snap={snap} store={store} palette={palette} view={view} phase={snap.phase} />}
+        : run.kind === 'dwi'
+          ? <DwiBody key={run.resultKey} phase={snap.phase} run={run} store={store} palette={palette} view={view} />
+          : <ImageBody run={run} snap={snap} store={store} palette={palette} view={view} phase={snap.phase} />}
       <div className={styles.footer}>
         <span title={run.params === undefined ? undefined : `${Object.entries(run.params.entries).map(([tissue, entry]) => `${tissue}: ${entry}`).join('\n')}`}>
-          {run.params === undefined ? 'parameters not recorded' : `params ${run.params.set}${run.params.inline ? ' (inline)' : ''}`}
+          {run.params === undefined ? (run.kind === 'dwi' ? 'phantom tissue values' : 'parameters not recorded') : `params ${run.params.set}${run.params.inline ? ' (inline)' : ''}`}
         </span>
         <span>{run.engine} {run.engineVersion} · {run.device}</span>
         {run.slice !== undefined && <span data-pulseos-sim-slice="">{describeSlice(run.slice)}</span>}
         <span>{run.cached ? 'from cache' : timingText(run.timing)}</span>
-        {run.kind === 'spectrum'
+        {run.kind === 'dwi' && <span data-pulseos-sim-dwi="">{dwiFooter(run)}</span>}
+        {run.kind === 'dwi' && run.routed === 'diffusion' && <span title="The request named no engine and the sequence has diffusion weighting">routed to {run.engine} (diffusion)</span>}
+        {run.kind === 'dwi' ? null : run.kind === 'spectrum'
           ? <span>{run.spectrum.points} offsets · {num(run.spectrum.offsetRange[0])} to {num(run.spectrum.offsetRange[1])} ppm · {num(run.spectrum.b0)} T</span>
           : <span>{run.grid.nx}×{run.grid.ny} · acquisition FOV {num(run.grid.fov[0] * 1e3)} × {num(run.grid.fov[1] * 1e3)} mm · {run.stats.repetitions} TRs</span>}
         {run.params?.ignoredPools !== undefined && (
@@ -800,52 +818,10 @@ function ImageView({ run, store, palette, mode, slice = 0 }: { run: ImageRunReco
   useSyncExternalStore(store.subscribe, () => store.getSnapshot().loaded, () => 0)
   const part = mode === 'log' ? 'kspace' : 'image'
   const stored = store.loadedPart(run.resultKey, part)
-  const array = useMemo(() => (stored === undefined ? undefined : sliceOf(stored, slice)), [stored, slice])
-  const [box, size] = useSize<HTMLDivElement>()
-  const canvas = useRef<HTMLCanvasElement>(null)
+  const array = useMemo(() => stored && { ...sliceOf(stored, slice), mode }, [stored, slice, mode])
   const aspect = part === 'image' ? run.grid.fov[0] / run.grid.fov[1] : run.grid.nx / run.grid.ny
-  const { width, height } = fitAspect({ width: size.width - 8, height: size.height - 8 }, aspect)
-  const [window, setWindow] = useState<[number, number]>([0, 1])
-  const drag = useRef<{ x: number; y: number; start: [number, number] } | null>(null)
-  useEffect(() => { setWindow([0, 1]) }, [run.resultKey, mode])
-  useEffect(() => {
-    const element = canvas.current
-    if (element === null || width === 0 || height === 0) return
-    const g = prepareCanvas(element, width, height)
-    if (g === null) return
-    g.fillStyle = palette.bg
-    g.fillRect(0, 0, width, height)
-    if (array === undefined) return
-    const bitmap = document.createElement('canvas')
-    bitmap.width = array.cols
-    bitmap.height = array.rows
-    bitmap.getContext('2d')!.putImageData(new ImageData(pixels(array, mode, window) as Uint8ClampedArray<ArrayBuffer>, array.cols, array.rows), 0, 0)
-    g.imageSmoothingEnabled = false
-    g.drawImage(bitmap, 0, 0, width, height)
-  }, [array, width, height, mode, palette, window])
   const what = part === 'kspace' ? 'k-space (log magnitude)' : mode === 'phase' ? 'image phase' : 'image magnitude'
-  return (
-    <div className={styles.canvasBox} ref={box}>
-      <canvas ref={canvas} role="img" aria-label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} data-loaded={array === undefined ? 'false' : 'true'}
-        title="Right-drag for window/level"
-        onContextMenu={e => { e.preventDefault() }}
-        onPointerDown={e => {
-          if (e.button !== 2) return
-          e.currentTarget.setPointerCapture(e.pointerId)
-          drag.current = { x: e.clientX, y: e.clientY, start: window }
-        }}
-        onPointerMove={e => {
-          const d = drag.current
-          if (d) setWindow(dragWindow(d.start, [0, 1], e.clientX - d.x, e.clientY - d.y))
-        }}
-        onLostPointerCapture={() => { drag.current = null }}
-      />
-      {(window[0] !== 0 || window[1] !== 1) && (
-        <button type="button" className={styles.resetWindow} onClick={() => { setWindow([0, 1]) }}>Reset window</button>
-      )}
-      {array === undefined && <span className={styles.overlay}><span className={styles.spinner} /></span>}
-    </div>
-  )
+  return <ImageCanvas key={`${run.resultKey}/${mode}`} array={array} aspect={aspect} palette={palette} label={`Simulated ${what}, r${run.rev}, ${run.phantom}`} />
 }
 
 /** A result of several slices in the three linked panes, placed where the engine cut the slices. */

@@ -3,9 +3,11 @@
  * tools; `ctx.pulseSim` is its only client. Large arrays never travel in MCP messages: `simulate`
  * writes them to `<result directory>/<resultKey>/` (shared with the host) and returns metadata.
  *
- * A result is one of two kinds. An `image` result (the default; e.g. MRzero) holds the ADC signal,
+ * A result is one of three kinds. An `image` result (the default; e.g. MRzero) holds the ADC signal,
  * k-space and image of a phantom. A `spectrum` result (e.g. the Bloch-McConnell engine) holds the
- * Z-spectrum of one voxel over the sequence's saturation offsets.
+ * Z-spectrum of one voxel over the sequence's saturation offsets. A `dwi` result (the `mrzero-dwi`
+ * engine) holds the images of one slice of a spin-echo diffusion sequence per (b, direction), the
+ * trace and ADC maps, the truth and the alias split by source.
  */
 
 export const SIM_PROTOCOL = 'pulseos.sim/1'
@@ -86,7 +88,46 @@ export interface SimSettings {
   slices?: number
   /** Distance in mm between slice centres; default the phantom's voxel size along the normal (contiguous slices). */
   spacing?: number
+  /** DWI engine: RF phase convention, `siemens_xa` (default; the scanner's sign for a phase baked into the RF shape) or `builder` (pypulseq). */
+  convention?: RfConvention
+  /** DWI engine: index into the sequence's `SlicePositions`, instead of `slice` (mm; the sequence slice nearest to it). */
+  sliceIndex?: number
+  /** DWI engine: b-values to simulate (s/mm²); default all (on a CPU, the lowest and highest). */
+  bValues?: number[]
+  /** DWI engine: dummy shots before each (b, direction), default 1. */
+  dummyShots?: number
+  /** DWI engine: scale the Bloch weight to 1 at the FOV centre on resonance; default true. */
+  normalise?: boolean
+  /** DWI engine: PDG signal threshold; default 1e-4. */
+  minSignal?: number
 }
+
+/**
+ * The DWI engine's `bValues` setting from a query string (`0,800`) or a list. Blank is the engine default
+ * (every b-value on a GPU, the lowest and highest on a CPU).
+ * @param raw - text or array.
+ * @returns ascending distinct b-values in s/mm², or undefined when blank.
+ * @throws Error naming the bad value.
+ */
+export function parseBValues(raw: unknown): number[] | undefined {
+  if (raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0)) return undefined
+  const items = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/).filter(item => item !== '')
+  if (items.length === 0) return undefined
+  const values = items.map(item => (typeof item === 'number' ? item : Number(item)))
+  const bad = items.find((_, i) => !Number.isFinite(values[i]!) || values[i]! < 0)
+  if (bad !== undefined) throw new Error(`bValues must be b-values in s/mm² (numbers ≥ 0, comma-separated), got ${JSON.stringify(bad)}`)
+  return [...new Set(values)].toSorted((a, b) => a - b)
+}
+
+/** RF phase conventions of the DWI engine. */
+export const RF_CONVENTIONS = ['siemens_xa', 'builder'] as const
+export type RfConvention = typeof RF_CONVENTIONS[number]
+
+/** The engine that simulates spin-echo diffusion sequences; the service routes a diffusion sequence to it when a request names no engine. */
+export const DWI_ENGINE = 'mrzero-dwi'
+
+/** A b-value above this (s/mm²) between an excitation and the next readout makes a sequence a diffusion sequence. */
+export const DIFFUSION_B_THRESHOLD = 50
 
 /** Most slices one simulation takes. */
 export const MAX_SLICES = 64
@@ -246,10 +287,19 @@ export const IMAGE_PARTS: readonly ImagePart[] = ['image', 'kspace', 'signal']
 export type SpectrumPart = 'spectrum' | 'tissues' | 'maps'
 /** The stored array of a `phantom_scout` result: float32 `[nz, ny, nx]`, peak 1. */
 export type ScoutPart = 'scout'
-export type SimPart = ImagePart | SpectrumPart | ScoutPart
-export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps', 'scout']
+/**
+ * Stored arrays of a `dwi` result, all `[.., ny, nx]` with row 0 = +y. complex64: `dwi` `[G, ny, nx]`, the image per
+ * (b, direction) group in `DwiStats.groups` order; `sources` `[G, S, ny, nx]`, the same split by source (`DwiStats.sources`,
+ * in-FOV first). float32: `trace`, `infov` and `truth` `[B, ny, nx]`, the geometric-mean trace per b (`DwiStats.bValues`) of
+ * the total image, of the in-FOV-only image, and the analytic truth; `adc` `[3, ny, nx]`, ADC (1e-3 mm²/s) of the total,
+ * in-FOV and truth traces, only with two or more b-values; `rois` `[ny, nx]`, 1 + index into `DwiStats.rois` (0 none).
+ */
+export type DwiPart = 'dwi' | 'sources' | 'trace' | 'infov' | 'truth' | 'adc' | 'rois'
+export const DWI_PARTS: readonly DwiPart[] = ['dwi', 'sources', 'trace', 'infov', 'truth', 'adc', 'rois']
+export type SimPart = ImagePart | SpectrumPart | ScoutPart | DwiPart
+export const SIM_PARTS: readonly SimPart[] = [...IMAGE_PARTS, 'spectrum', 'tissues', 'maps', 'scout', ...DWI_PARTS]
 /** Parts stored as float32; the others are complex64. */
-export const FLOAT_PARTS: ReadonlySet<SimPart> = new Set(['spectrum', 'tissues', 'maps', 'scout'])
+export const FLOAT_PARTS: ReadonlySet<SimPart> = new Set(['spectrum', 'tissues', 'maps', 'scout', 'trace', 'infov', 'truth', 'adc', 'rois'])
 
 /** `phantom_scout` arguments: the phantom, and the result directory name to store the scout under. */
 export interface ScoutArgs { phantom: string; resultKey: string }
@@ -350,6 +400,68 @@ export interface SpectrumStats {
   meanOf?: string[]
 }
 
+/** One (b, direction) group of a DWI result: its shots share the b-value and diffusion direction. */
+export interface DwiGroup {
+  /** Nominal b (s/mm²): the sequence's `BValues_s_mm2` entry nearest the measured one, else the measured one rounded. */
+  b: number
+  /** Direction index within this b. */
+  dir: number
+  /** Unit vector of the largest eigenvalue of the b-matrix (logical x, y, z). */
+  direction: [number, number, number]
+  /** Trace of the gradient-integrated b-matrix (s/mm²), mean over the group's shots. */
+  bComputed: number
+  interleaves: number
+  shots: number
+}
+
+/** Metrics of one (b, ROI) of a DWI result. NRMSE is per b over the FOV circle; ADC values are per ROI and the same for every b. */
+export interface DwiMetric {
+  b: number
+  roi: string
+  pixels: number
+  /** ‖total − in-FOV only‖ / ‖in-FOV only‖ of the trace, %: the out-of-FOV aliasing. */
+  nrmseInFovPct: number
+  traceInFov: number
+  traceTotal: number
+  traceTruth: number
+  /** RMS of the out-of-FOV sources in the ROI, % of the in-FOV trace. */
+  aliasPct: number | null
+  adcTotal?: number
+  adcInFov?: number
+  adcTruth?: number
+}
+
+/** Summary of a DWI result. */
+export interface DwiStats {
+  /** Simulated b-values, ascending: the order of the `trace`, `infov` and `truth` parts. */
+  bValues: number[]
+  /** Every b-value of the sequence. */
+  allBValues: number[]
+  /** Simulated groups: the order of the `dwi` and `sources` parts. */
+  groups: DwiGroup[]
+  /** Source names, in-FOV first: `in_fov`, `outer_body`, then named sources (e.g. `hands`). */
+  sources: string[]
+  rois: string[]
+  metrics: DwiMetric[]
+  convention: RfConvention
+  /** `zero`, or the phantom's map (`real` for the pelvis phantoms, `map` otherwise). */
+  b0: string
+  /** The sequence's slice that was simulated: its position (mm), its index in `SlicePositions`, and every slice of the sequence. */
+  sequenceSlice: { positionMm: number; index: number | null; positionsMm: number[] }
+  /** Timing measured from the sequence. `teEchoS` is when the k-space centre is sampled. */
+  measured: { trS: number; teS: number; teEchoS: number; prepTiS: number | null; prepPeriodS: number | null; dummyShots: number }
+  matrix: number
+  fovMm: number
+  /** Largest relative difference of MRzero's k-space from the gradient integral. */
+  kRelativeErrorMax: number
+  excAfterCentreGxCycles: number
+  shots: number
+  shotsWithoutAdc: number
+  rf: { role: string; flipDeg: number | null; z0Mm: number | null; freqHz: number; selectiveAxes: string }[]
+  phantomVoxels: number
+  fatHz: number | null
+}
+
 interface ReplyCommon {
   resultKey: string
   timing: Record<string, number>
@@ -377,8 +489,15 @@ export interface SpectrumReply extends ReplyCommon {
   spectrum: SpectrumStats
 }
 
+/** `simulate` result of the DWI engine. */
+export interface DwiReply extends ReplyCommon {
+  kind: 'dwi'
+  parts: Record<Exclude<DwiPart, 'adc'>, PartInfo> & { adc?: PartInfo }
+  dwi: DwiStats
+}
+
 /** `simulate` structured result. */
-export type SimulateReply = ImageReply | SpectrumReply
+export type SimulateReply = ImageReply | SpectrumReply | DwiReply
 
 const mm = (value: number): string => String(Number(value.toPrecision(3)))
 
@@ -431,7 +550,12 @@ export function parseSimulateReply(value: unknown): SimulateReply {
   const { resultKey, parts, stats, grid, kind, spectrum } = value
   if (typeof resultKey !== 'string' || !isResultKey(resultKey)) throw new Error('simulate returned no valid resultKey')
   if (!isObject(parts)) throw new Error('simulate returned no parts')
-  if (kind !== undefined && kind !== 'image' && kind !== 'spectrum') throw new Error(`simulate returned an unknown result kind "${String(kind)}"`)
+  if (kind !== undefined && kind !== 'image' && kind !== 'spectrum' && kind !== 'dwi') throw new Error(`simulate returned an unknown result kind "${String(kind)}"`)
+  if (kind === 'dwi') {
+    parseDwi(parts, value.dwi)
+    if (value.slice !== undefined) parseAppliedSlice(value.slice)
+    return { warnings: [], timing: {}, device: 'unknown', phantomHash: '', ...value } as unknown as SimulateReply
+  }
   for (const name of kind === 'spectrum' ? ['spectrum'] : IMAGE_PARTS) {
     if (!isPartInfo(parts[name])) throw new Error(`simulate returned no valid "${name}" part`)
   }
@@ -469,6 +593,40 @@ export function parseSimulateReply(value: unknown): SimulateReply {
     warnings: [], timing: {}, device: 'unknown', phantomHash: '',
     ...value,
   } as unknown as SimulateReply
+}
+
+const numbers = (v: unknown): v is number[] => Array.isArray(v) && v.every(Number.isFinite)
+
+function parseDwi(parts: Record<string, unknown>, dwi: unknown): void {
+  if (!isObject(dwi) || !numbers(dwi.bValues) || !dwi.bValues.length || !numbers(dwi.allBValues) ||
+      !Array.isArray(dwi.groups) || !dwi.groups.length || !Array.isArray(dwi.metrics) || !Array.isArray(dwi.sources) ||
+      !dwi.sources.length || !Array.isArray(dwi.rois) || !isObject(dwi.sequenceSlice) || !numbers(dwi.sequenceSlice.positionsMm) ||
+      !Number.isFinite(dwi.sequenceSlice.positionMm) || !isObject(dwi.measured) || !Number.isFinite(dwi.measured.trS) ||
+      !Number.isFinite(dwi.measured.teS) || !Number.isFinite(dwi.kRelativeErrorMax) || !Number.isFinite(dwi.fovMm)) {
+    throw new Error('simulate returned no valid dwi summary')
+  }
+  for (const group of dwi.groups) {
+    if (!isObject(group) || !numbers(group.direction) || group.direction.length !== 3 || !Number.isFinite(group.b) || !Number.isInteger(group.dir)) {
+      throw new Error('simulate returned an invalid dwi group or direction')
+    }
+  }
+  for (const name of DWI_PARTS) {
+    if (name === 'adc' && parts.adc === undefined) continue
+    const part = parts[name]
+    if (!isPartInfo(part) || part.dtype !== (FLOAT_PARTS.has(name) ? 'float32' : 'complex64')) throw new Error(`simulate returned no valid "${name}" part`)
+  }
+  const shape = (name: DwiPart) => (parts[name] as PartInfo).shape
+  const [g, ny, nx] = shape('dwi')
+  const plane = (s: number[]) => s.at(-2) === ny && s.at(-1) === nx
+  if (shape('dwi').length !== 3 || !ny || !nx || g !== dwi.groups.length) throw new Error('simulate returned a dwi part that does not match its groups')
+  if (shape('sources').length !== 4 || shape('sources')[0] !== g || shape('sources')[1] !== dwi.sources.length || !plane(shape('sources'))) throw new Error('simulate returned a sources part that does not match its groups and sources')
+  for (const name of ['trace', 'infov', 'truth'] as const) {
+    if (shape(name).length !== 3 || shape(name)[0] !== dwi.bValues.length || !plane(shape(name))) throw new Error(`simulate returned a ${name} part that does not match its b-values`)
+  }
+  if (shape('rois').length !== 2 || !plane(shape('rois'))) throw new Error('simulate returned a rois part that does not match its images')
+  const multi = dwi.bValues.length > 1
+  if (multi !== (parts.adc !== undefined)) throw new Error('simulate returned an adc part without two b-values, or none with them')
+  if (multi && (shape('adc').length !== 3 || shape('adc')[0] !== 3 || !plane(shape('adc')))) throw new Error('simulate returned an adc part that is not [3, ny, nx]')
 }
 
 function parseAppliedSlice(value: unknown): void {

@@ -86,6 +86,40 @@ Phantoms:
 - **`brainweb-axial`**: one 1 mm axial slice of BrainWeb subject 04 through the lateral ventricles. It uses the 3 T tissue values from MRzero's BrainWeb table and synthetic B0/B1 maps. `mrzero-mcp prepare-phantoms --phantoms <dir>` downloads it once (needs network). The Docker image bakes it into `/opt/phantoms` at build time, because the container runs without network. BrainWeb: https://brainweb.bic.mni.mcgill.ca/
 - **`brainweb-3d`** (the host's default phantom): the whole head of the same subject at 2 mm isotropic, 108 x 108 x 90 voxels, with 3D synthetic B0/B1 maps; prepared together with `brainweb-axial`. A 2D sequence is simulated on one 2 mm slice of it, chosen with the settings `slice`, `orientation` and `fov`; by default the axial slice in the middle of the brain. 3D sequences are still rejected, as on every phantom.
 
+## DWI engine (`mrzero-dwi`)
+
+`mrzero-mcp serve --engine mrzero-dwi` (or `MRZERO_ENGINE=mrzero-dwi`) serves the spin-echo DWI path from the same package, environment and image. It is the method of the `mrzero-seq-sim` skill (`src/mrzero_mcp/mr0lib`, vendored from it and published here under this package's AGPL-3.0-only license with Yi's agreement, 2026-12-22): MRzero plays the real gradients, timing, relaxation, diffusion and B0, while everything selective (2D RF, sinc 90/180, SPAIR/fat-sat), which MRzero's instantaneous RF cannot do, enters as a per-voxel weight from a Cayley–Klein Bloch simulation of the actual pulses:
+
+```
+weight = Σ_z conj(Mxy90) · |β180|² × steady-state prep Mz
+```
+
+Each weight × source mask (in-FOV, outer body, hands) is one MRzero coil, so one run per (b, direction) gives the total image, the in-FOV-only reference and the alias split by source. The `.seq` is simulated as it is (the carrier copies its rows byte for byte, with the prep RF as a delay).
+
+**What it accepts.** Spin echo only: one ~90° excitation and one ~180° refocusing pulse per shot, optional non-selective prep pulses (fat-sat). Spiral (one ADC per shot) and EPI (one ADC per line) readouts, both reconstructed with a NUFFT (torchkbnufft, Pipe DCF) on the k-space the gradients design. Gradient echo, low-flip, twice-refocused and y-selective RF are input errors naming what was found. Shots are segmented and grouped by (b, direction) from the gradient-integrated b-matrix; repeated shots with the same k-space are averages and are simulated once. TR, TE and the prep TI/period are measured from the sequence.
+
+**Settings.** All optional:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `convention` | `siemens_xa` | RF phase convention: `siemens_xa` (the scanner applies a phase baked into the RF shape with the opposite sign) or `builder` (pypulseq physics) |
+| `slice` | the phantom's middle (0 for a 2D phantom) | mm; the sequence's slice nearest to it is simulated (a warning when none is within 0.6 mm). On `brainweb-3d` the phantom is cut axially at that slice's position |
+| `sliceIndex` | | index into the sequence's `SlicePositions`, instead of `slice` |
+| `bValues` | all (on the CPU: the lowest and highest, with a warning) | b-values to simulate; ADC needs two |
+| `b0` | true | use the phantom's B0 map (`real` for the pelvis phantoms); false for B0 zero |
+| `dummyShots` | 1 | copies of the first interleaf without ADC before each carrier, for steady state |
+| `normalise` | true | scale the weight to 1 at x = 0, water on resonance |
+| `maxStates`, `minStateMag`, `minSignal` | 200, 1e-4, 1e-4 | PDG thresholds |
+| `fov`, `offset` | | in-plane crop of a 3D phantom, as for `mrzero` |
+
+**Phantoms.** `pelvis_hands` and `pelvis_no_hands` (built in code: the 2D-RF design phantom of run 2026-11-01, fat as its own species at −3.45 ppm, `real` B0 map assumed), and `brainweb-3d` / `brainweb-axial` when prepared. Voxel-map phantoms go through an adapter (`MapPhantom`): water only, no fat chemical shift, ROI = the tissue holding at least half of a voxel.
+
+**Result (`kind: "dwi"`).** Parts, all `[.., ny, nx]` with row 0 = +y: `dwi` complex64 `[G, ny, nx]` (the total image per (b, direction) group, in `dwi.groups` order), `sources` complex64 `[G, S, ny, nx]` (per source, `dwi.sources` order, in-FOV first), `trace`, `infov` and `truth` float32 `[B, ny, nx]` (geometric-mean trace per b of the total image, of the in-FOV-only image, and the analytic truth), `adc` float32 `[3, ny, nx]` (total, in-FOV, truth; 1e-3 mm²/s; only with two or more b-values) and `rois` float32 `[ny, nx]` (1 + index into `dwi.rois`). The `dwi` summary holds the group table, metrics per (b, ROI) (NRMSE total vs in-FOV-only over the FOV circle, ROI trace, alias RMS %, ROI ADC total / in-FOV / truth), the measured timing, the sequence slice, the RF table and `kRelativeErrorMax` (MRzero k vs the gradient integral). The truth is the ideal image of this excitation (it contains the weights), so NRMSE vs in-FOV measures aliasing, not resolution.
+
+**Limits.** One slice, noise-free, uniform coil, no eddy currents/GIRF, assumed B0. A partial-Fourier EPI is reconstructed as a zero-filled NUFFT adjoint, with a warning. The Bloch weight uses float64 and costs minutes per exc/ref pair on GPUs with slow FP64 (about 8 min on a TITAN RTX for the 2D-RF spiral masters, 3 min on an L40S); a normal sinc SE-EPI takes seconds to a minute.
+
+**Validation.** `tests/test_mr0lib.py` (the skill's 15 CPU checks), `tests/test_dwi.py` (a normal SE-EPI DWI built by `tests/data/make_dwi_fixtures.py`: in-FOV ADC within 0.5% of truth on a water phantom at B0 zero; input errors; the server over MCP) and the opt-in GPU regression `tests/test_dwi_regression.py` against the archived metrics of run 2026-11-09_194042 (set `MR0_REGRESSION_DIR`).
+
 ## Run
 
 **Docker** (what `ctx.pulseSim` runs when Docker has this image):

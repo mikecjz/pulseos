@@ -6,7 +6,7 @@
  * k integrates from the start of the sequence.
  */
 
-import type { Channel, RfEvent, SequenceEvent, SequenceModel } from './model.ts'
+import type { AdcEvent, Channel, RfEvent, SequenceEvent, SequenceModel } from './model.ts'
 
 /** Gyromagnetic ratio of 1H (Hz/T), pypulseq's default `system.gamma`. */
 export const GAMMA_HZ_PER_T = 42.576e6
@@ -194,4 +194,70 @@ export function computeTrajectory(model: SequenceModel): Trajectory {
   }
   const inPlane = Math.max(extent.kx, extent.ky)
   return { readouts, extent, samples, is3d: extent.kz > 0.01 * inPlane && extent.kz > 1e-6 }
+}
+
+/** What {@link diffusionWeighting} found. */
+export interface DiffusionWeighting {
+  /** Largest b (s/mm²) between an excitation and its first readout sample, over the excitations examined. */
+  bMax: number
+  /** Excitations examined (it stops at the first one above the threshold). */
+  excitations: number
+}
+
+/**
+ * The diffusion weighting of a sequence: for each excitation, b = (2π)² ∫ |k(t)|² dt from the excitation centre to
+ * the first ADC sample after it, with k negated at the centre of each refocusing pulse in between (the trace of the
+ * b-matrix). Pulses with `use` `excitation` or `refocusing` count; an `undefined` use counts as refocusing from a
+ * 135° flip and as excitation from 45°. Excitations with no ADC before the next excitation are skipped.
+ * @param model - sequence model.
+ * @param stopAbove - stop at the first excitation whose b exceeds this (s/mm²); default never.
+ * @returns the largest b and how many excitations were examined.
+ */
+export function diffusionWeighting(model: SequenceModel, stopAbove = Number.POSITIVE_INFINITY): DiffusionWeighting {
+  const byChannel: Record<Channel, SequenceEvent[]> = { rf: [], gx: [], gy: [], gz: [], adc: [] }
+  for (const event of model.events) byChannel[event.channel].push(event)
+  const integrals = AXES.map(axis => new ChannelIntegral(byChannel[axis], model))
+  const pulses = byChannel.rf.filter((e): e is RfEvent => e.kind === 'rf').map((e) => {
+    const flip = Math.abs(e.flipAngle)
+    const refocus = e.use === 'refocusing' || (e.use === 'undefined' && flip >= 135)
+    const excite = e.use === 'excitation' || (e.use === 'undefined' && flip >= 45 && flip < 135)
+    return { t: rfCenter(e, model), refocus, excite }
+  }).filter(p => p.refocus || p.excite).toSorted((a, b) => a.t - b.t)
+  const adcStarts = byChannel.adc.filter(e => e.kind === 'adc').map(e => e.t0 + (e as AdcEvent).dwell / 2).toSorted((a, b) => a - b)
+  const scale = 2 * Math.PI * 1e-3 * GAMMA_HZ_PER_T // mT/m·s -> rad/m
+  const dt = 1e-5
+  let bMax = 0
+  let examined = 0
+  let adc = 0
+  for (let i = 0; i < pulses.length; i++) {
+    const exc = pulses[i]!
+    if (!exc.excite) continue
+    // Both lists are sorted. Advance once through the ADCs and inspect only this shot's pulses.
+    while (adc < adcStarts.length && adcStarts[adc]! <= exc.t) adc++
+    const end = adcStarts[adc]
+    if (end === undefined) break
+    const flips: number[] = []
+    let j = i + 1
+    while (j < pulses.length && pulses[j]!.refocus && pulses[j]!.t < end) flips.push(pulses[j++]!.t)
+    if (j < pulses.length && pulses[j]!.t <= end && pulses[j]!.excite) continue
+    examined++
+    const ref = integrals.map(c => c.at(exc.t))
+    let next = 0
+    let sum = 0
+    for (let t = exc.t + dt / 2; t < end; t += dt) {
+      while (next < flips.length && flips[next]! <= t) {
+        // k = K(t) − ref; negating k at the refocusing centre tc: new ref = 2·K(tc) − ref (as computeTrajectory).
+        const tc = flips[next++]!
+        for (let a = 0; a < 3; a++) ref[a] = 2 * integrals[a]!.at(tc) - ref[a]!
+      }
+      for (let a = 0; a < 3; a++) {
+        const k = (integrals[a]!.at(t) - ref[a]!) * scale
+        sum += k * k * dt
+      }
+    }
+    const b = sum * 1e-6
+    if (b > bMax) bMax = b
+    if (b > stopAbove) break
+  }
+  return { bMax, excitations: examined }
 }

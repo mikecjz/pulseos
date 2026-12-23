@@ -1,7 +1,8 @@
 /**
  * Model-facing simulation tools, and `[[sim:r<rev>/<phantom>]]` references in user messages.
  * - `sim_run` simulates a revision on a phantom through `ctx.pulseSim` and returns a compact summary:
- *   image contrast from an imaging engine, or the Z-spectrum from the `bmc` engine.
+ *   image contrast from an imaging engine, the Z-spectrum from the `bmc` engine, or the DWI metrics
+ *   (trace, ADC vs truth, alias by source) from the `mrzero-dwi` engine, where diffusion sequences go by default.
  * - `sim_summary` summarizes a recorded run, compared with the previous run on the same phantom.
  * - Before a model step, a user message containing `[[sim:...]]` tokens is followed by one context
  *   message (source kind `pulseos-sim-reference`) with each referenced run's summary.
@@ -13,7 +14,7 @@ import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { defineTool, ToolArgsError, ToolContextUnavailableError, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@pulseos/seq-service'
-import { findSimReferences, parseSliceSettings, SLICE_ORIENTATION_IDS, type AppliedParams } from '@pulseos/sim-protocol'
+import { findSimReferences, parseSliceSettings, RF_CONVENTIONS, SLICE_ORIENTATION_IDS, type AppliedParams, type RfConvention, type SimSettings } from '@pulseos/sim-protocol'
 import { SimRequestError, type PulseSimService } from '@pulseos/sim-service'
 import { describeOrigin, findRun, previousRun, summarize } from './format.ts'
 
@@ -87,12 +88,13 @@ export function apply(ctx: Context): void {
       + 'Phantoms: brainweb-3d (the default: a whole BrainWeb head at 2 mm; a 2D sequence is simulated on one slice, by default the axial slice through the middle of the brain, or on the slices chosen with slice, orientation, slices, spacing, fov and offset; each slice of a stack is simulated on its own), brainweb-axial (one 1 mm brain slice) and tubes (six vials with distinct T1/T2); the brains have tissues gm, wm, csf, vessels and fat. Tissue parameters come from a parameter set (params); the result names the set and the T1, T2 and PD it used. '
       + 'The result also opens in the user\'s Simulation panel. '
       + 'For a CEST/MT preparation (a pulseq-cest sequence with offsets_ppm), use engine bmc: a Bloch-McConnell simulation that returns the Z-spectrum. On brainweb-3d (its default, parameter set brainweb-cest-3t) it simulates every tissue (a 2D sequence on one slice, as for mrzero), reports the mean over gray and white matter on that slice, and the user can hover any voxel in the panel to see that voxel\'s Z-spectrum; phantom voxel (one voxel, no slice settings) simulates one tissue. The summary gives the minimum, the APT (+3.5 ppm) and NOE (-3.5 ppm) points, an MT point when the offsets reach 10 ppm or farther from water, and MTRasym. '
+      + 'A spin-echo diffusion sequence (b above 50 s/mm2 between excitation and readout) goes to engine mrzero-dwi automatically when engine is omitted: MRzero for the encoding, relaxation and diffusion, with the selective 2D-RF/sinc 90 and 180 and the fat-sat prep as Bloch-computed weights. It simulates one slice of the sequence (slice: mm, the nearest of its SlicePositions; or slice_index), on phantom pelvis_hands (its default; pelvis with hands beside the hips, which shows out-of-FOV hand aliasing), pelvis_no_hands or brainweb-3d (cut at that slice), and returns per-ROI trace, ADC (total, in-FOV only and truth), NRMSE vs the alias-free in-FOV image and alias % by source. It takes no parameter set. '
       + `Build the sequence first (seq_build). ${CITE}`,
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default brainweb-3d.' },
       params: { type: 'string', description: 'Parameter-set ID. The default depends on the phantom and engine: brainweb-3t for brainweb-3d and brainweb-axial, brainweb-cest-3t for brainweb-3d on engine bmc, tubes-3t for tubes, WM_3T_default_7pool_bmsim for voxel (engine bmc). Upstream pulseq-cest entries (library IDs such as Wang_3T--GM_3T_001_bmsim) are usable as a set and are downloaded on first use (needs network); a set that does not cover the phantom\'s tissues fails with the tissues it lacks.' },
-      engine: { type: 'string', description: 'Engine ID; default mrzero. bmc simulates CEST/MT Z-spectra.' },
+      engine: { type: 'string', description: 'Engine ID; default mrzero, or mrzero-dwi for a diffusion sequence. bmc simulates CEST/MT Z-spectra.' },
       params_yaml: { type: 'string', description: 'Instead of params: one tissue as pulseq-cest parameter-set YAML text (water_pool, mt_pool, cest_pool, b0, gamma), used for every tissue of the phantom.' },
       params_name: { type: 'string', description: 'A short name for params_yaml, recorded with the run; default "inline".' },
       noise: { type: 'number', description: 'Complex Gaussian noise as a fraction of the peak signal (0-1); default 0.' },
@@ -104,6 +106,12 @@ export function apply(ctx: Context): void {
       fov: { type: 'number', description: 'Side in mm of the in-plane region that is simulated, for a 2D sequence on a 3D phantom: along u (axial x, coronal x, sagittal y), and along v too unless fov_v is given; default the whole phantom, and a larger value is clamped to it. A 3D sequence ignores it. Not for phantom voxel.' },
       fov_v: { type: 'number', description: 'Side in mm of that region along v (axial y, coronal z, sagittal z), for a rectangle; needs fov.' },
       offset: { type: 'array', items: { type: 'number' }, description: 'Centre of that region, [u, v] mm from the phantom centre; default [0, 0]. A region that would leave the phantom is moved back inside.' },
+      convention: { type: 'string', enum: [...RF_CONVENTIONS], description: 'mrzero-dwi: RF phase convention; siemens_xa (default, what the Siemens XA interpreter does with a phase baked into the RF shape) or builder (pypulseq physics).' },
+      slice_index: { type: 'integer', description: 'mrzero-dwi: index into the sequence\'s SlicePositions, instead of slice.' },
+      b_values: { type: 'array', items: { type: 'number' }, description: 'mrzero-dwi: b-values to simulate (s/mm2); default all on a GPU, the lowest and highest on a CPU. ADC needs two.' },
+      b0: { type: 'boolean', description: 'Use the phantom\'s B0 map; default true. false simulates B0 zero.' },
+      normalise: { type: 'boolean', description: 'mrzero-dwi: normalise Bloch weights at the FOV centre (default true).' },
+      dummy_shots: { type: 'integer', description: 'mrzero-dwi: dummy shots before each (b, direction) for steady state; default 1.' },
       cause: { type: 'string', required: true, description: 'One short line saying why, e.g. "check GM/WM contrast at flip 30".' },
     },
     output: text,
@@ -116,7 +124,15 @@ export function apply(ctx: Context): void {
       } catch (error) {
         throw new ToolArgsError([(error as Error).message])
       }
-      const settings = { ...(args.noise === undefined ? {} : { noise: args.noise }), ...(args.resolution === undefined ? {} : { resolution: args.resolution }), ...slice }
+      const settings: SimSettings = {
+        ...(args.noise === undefined ? {} : { noise: args.noise }), ...(args.resolution === undefined ? {} : { resolution: args.resolution }), ...slice,
+        ...(args.convention === undefined ? {} : { convention: args.convention as RfConvention }),
+        ...(args.slice_index === undefined ? {} : { sliceIndex: args.slice_index }),
+        ...(args.b_values === undefined ? {} : { bValues: args.b_values }),
+        ...(args.b0 === undefined ? {} : { b0: args.b0 }),
+        ...(args.normalise === undefined ? {} : { normalise: args.normalise }),
+        ...(args.dummy_shots === undefined ? {} : { dummyShots: args.dummy_shots }),
+      }
       let job
       try {
         job = await sim.run(session, {
@@ -142,7 +158,7 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'sim_summary',
-    description: `Summarize a recorded simulation (no new run): the parameter set it used, per-tissue signal and contrast ratios of an imaging run, or the Z-spectrum minimum and APT/NOE/MT points of a bmc run, and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
+    description: `Summarize a recorded simulation (no new run): the parameter set it used, per-tissue signal and contrast ratios of an imaging run, the Z-spectrum minimum and APT/NOE/MT points of a bmc run, or the per-ROI trace, ADC vs truth and alias by source of a DWI run, and the change from the previous run on the same phantom. Without arguments, the latest run. ${CITE}`,
     parameters: {
       rev: REV,
       phantom: { type: 'string', description: 'Phantom ID; default any.' },

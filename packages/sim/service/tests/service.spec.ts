@@ -10,7 +10,7 @@ import { launchSpec, managedLayout, probeHost, selectLauncher, type ConcreteEngi
 
 const engine: ConcreteEngine = {
   launcher: 'docker', image: 'pulseos/mrzero-mcp:dev', gpu: 2, command: ['mrzero-mcp', 'serve'], project: null, script: null,
-  device: 'cuda:1', env: { MRZERO_PHANTOMS: '/p' }, memory: '8g', fakeDelayMs: 0, defaultPhantom: null, exchange: false,
+  device: 'cuda:1', env: { MRZERO_PHANTOMS: '/p' }, memory: '8g', fakeDelayMs: 0, defaultPhantom: null, exchange: false, serverArgs: [], params: true,
 }
 
 describe('launchSpec', () => {

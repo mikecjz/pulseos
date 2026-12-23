@@ -187,3 +187,56 @@ describe('phantom scout', () => {
     expect(() => parseScoutReply({ ...scout, centres: { axial: 0 } })).toThrow('centre per orientation')
   })
 })
+
+const c = (file: string, shape: number[]) => ({ file, shape, dtype: 'complex64' })
+const f = (file: string, shape: number[]) => ({ file, shape, dtype: 'float32' })
+
+describe('dwi replies', () => {
+  const dwiReply = (bValues: number[], groups: number) => ({
+    resultKey: key, kind: 'dwi',
+    parts: {
+      dwi: c('dwi.c64', [groups, 4, 6]), sources: c('sources.c64', [groups, 3, 4, 6]),
+      trace: f('trace.f32', [bValues.length, 4, 6]), infov: f('infov.f32', [bValues.length, 4, 6]), truth: f('truth.f32', [bValues.length, 4, 6]),
+      rois: f('rois.f32', [4, 6]), ...(bValues.length > 1 ? { adc: f('adc.f32', [3, 4, 6]) } : {}),
+    },
+    dwi: {
+      bValues, allBValues: [0, 800], groups: Array.from({ length: groups }, (_, i) => ({ b: 800, dir: i, direction: [1, 0, 0] })),
+      metrics: [], sources: ['in_fov', 'outer_body', 'hands'], rois: [], kRelativeErrorMax: 0, fovMm: 220,
+      sequenceSlice: { positionMm: 0, positionsMm: [0] }, measured: { trS: 1, teS: 0.08 },
+    },
+  })
+
+  it('accepts a well-formed dwi result, with and without the ADC part', () => {
+    expect(parseSimulateReply(dwiReply([0, 800], 4)).kind).toBe('dwi')
+    expect(parseSimulateReply(dwiReply([800], 3)).kind).toBe('dwi')
+  })
+
+  it('rejects parts that do not match the summary', () => {
+    const badDirection = dwiReply([800], 3)
+    badDirection.dwi.groups[0]!.direction.pop()
+    expect(() => parseSimulateReply(badDirection)).toThrow(/direction/)
+    const wrongGroups = dwiReply([0, 800], 4)
+    wrongGroups.dwi.groups.pop()
+    expect(() => parseSimulateReply(wrongGroups)).toThrow(/dwi part/)
+    const noAdc = dwiReply([0, 800], 4) as ReturnType<typeof dwiReply> & { parts: { adc?: unknown } }
+    delete noAdc.parts.adc
+    expect(() => parseSimulateReply(noAdc)).toThrow(/adc/)
+    const complexTrace = dwiReply([0, 800], 4)
+    complexTrace.parts.trace = c('trace.c64', [2, 4, 6]) as typeof complexTrace.parts.trace
+    expect(() => parseSimulateReply(complexTrace)).toThrow(/"trace"/)
+    expect(() => parseSimulateReply({ ...dwiReply([0, 800], 4), dwi: undefined })).toThrow(/dwi summary/)
+  })
+})
+
+describe('bValues setting', () => {
+  it('parses a comma list into ascending distinct b-values; blank is the default', async () => {
+    const { parseBValues } = await import('../src/index.ts')
+    expect(parseBValues('800, 0,800 1500')).toEqual([0, 800, 1500])
+    expect(parseBValues([1000, 0])).toEqual([0, 1000])
+    expect(parseBValues('')).toBeUndefined()
+    expect(parseBValues('  ')).toBeUndefined()
+    expect(parseBValues(null)).toBeUndefined()
+    expect(() => parseBValues('0,abc')).toThrow(/bValues/)
+    expect(() => parseBValues('-5')).toThrow(/bValues/)
+  })
+})

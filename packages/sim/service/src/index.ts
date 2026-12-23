@@ -17,11 +17,11 @@ import { z as zod } from 'zod'
 import { appendPluginRecord, pluginRecordOf, type Session } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import type { RevisionRecord } from '@pulseos/seq-protocol'
+import { diffusionWeighting, type RevisionRecord } from '@pulseos/seq-protocol'
 import type {} from '@pulseos/seq-service'
 import { BUNDLED_LIBRARY_DIRECTORY, hashParams, listSets, loadLibrary, ParamSetError, resolveParams, type Library, type ParamSetInfo } from '@pulseos/sim-library'
 import {
-  ENGINE_ERROR_PREFIX, isPartInfo, isResultKey, partByteLength, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
+  DIFFUSION_B_THRESHOLD, DWI_ENGINE, ENGINE_ERROR_PREFIX, isPartInfo, isResultKey, partByteLength, SIM_FAILED_RECORD, SIM_PROTOCOL, SIM_RUN_RECORD,
   type EngineState, type PartInfo, type PhantomInfo, type RunParams, type SimAuthor, type SimJob, type SimFailedRecord, type SimFailureKind,
   type SimParams, type SimPart, type SimRunRecord, type SimSettings, type SimulateReply, type SliceOrientation,
 } from '@pulseos/sim-protocol'
@@ -74,6 +74,8 @@ export interface SimRequest {
   author: SimAuthor
   /** Why, in the requester's words. */
   cause: string
+  /** Set by the service when it chose the DWI engine for a diffusion sequence (the request named no engine). */
+  routed?: boolean
 }
 
 export type SimOutcome = { ok: true; run: SimRunRecord } | { ok: false; failure: SimFailedRecord }
@@ -143,6 +145,8 @@ const EngineSchema = z.object({
   fakeDelayMs: z.natural().description('Per-line delay of the fake engine.'),
   defaultPhantom: z.union([z.string(), z.const(null)]).description('Phantom used when a request names none; null uses the service default.'),
   exchange: z.boolean().description('The engine simulates MT and CEST exchange pools; default false (water pool only), true for bmc. The panel hides MT/CEST parameter sets of an engine that does not.'),
+  serverArgs: z.array(z.string()).description('Extra arguments of the engine server (after the Docker image, or after `serve` for a managed local engine); mrzero-dwi: --engine mrzero-dwi.'),
+  params: z.boolean().description('The engine takes a tissue parameter set; default true, false for mrzero-dwi.'),
 }) as unknown as z<Partial<EngineConfig>, Partial<EngineConfig>>
 
 /** Simulation service; see the module documentation. */
@@ -151,7 +155,7 @@ export class PulseSimService extends Service {
 
   static Config: z<Partial<Config>, Config> = z.object({
     dataDir: z.string().default(join(REPO, '.pulseos-data')).description('Directory for simulation results (dataDir/sim).'),
-    engines: z.dict(EngineSchema).default({ mrzero: {}, bmc: {} }).description('Simulation engines by ID; `mrzero` and `bmc` have built-in defaults.'),
+    engines: z.dict(EngineSchema).default({ mrzero: {}, bmc: {}, [DWI_ENGINE]: {} }).description('Simulation engines by ID; `mrzero`, `bmc` and `mrzero-dwi` have built-in defaults. A request that names no engine goes to `mrzero-dwi` (when configured) if its sequence has diffusion weighting, else to defaultEngine.'),
     defaultEngine: z.string().default('mrzero').description('Engine used when a request names none.'),
     defaultPhantom: z.string().default('brainweb-3d').description('Phantom used when a request names none and its engine sets no defaultPhantom.'),
     defaultParams: z.dict(z.string()).default({
@@ -177,6 +181,8 @@ export class PulseSimService extends Service {
   private readonly queues = new Map<string, string[]>()
   private readonly running = new Set<string>()
   private readonly listeners = new Set<(sessionId: string) => void>()
+  /** Largest b (s/mm², up to the first above the threshold) per sequence model hash: what routing found. */
+  private readonly diffusion = new Map<string, number>()
 
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'pulseSim')
@@ -279,7 +285,7 @@ export class PulseSimService extends Service {
   engines(): EngineState[] {
     return [...this.connections.entries()].map(([id, c]) => ({
       id, launcher: this.launchers.get(id) ?? this.engineConfigs.get(id)!.launcher, status: c.status, error: c.error, setup: c.setup, info: c.info, phantoms: c.phantoms,
-      defaultPhantom: this.defaultPhantom(id), exchange: this.engineConfigs.get(id)!.exchange,
+      defaultPhantom: this.defaultPhantom(id), exchange: this.engineConfigs.get(id)!.exchange, params: this.engineConfigs.get(id)!.params,
     }))
   }
 
@@ -372,10 +378,12 @@ export class PulseSimService extends Service {
     if (revision === undefined) {
       throw new SimRequestError(request.rev === undefined ? 'no sequence has been built in this session yet' : `there is no revision r${request.rev}`)
     }
-    const engine = request.engine ?? this.config.defaultEngine
+    const routed = request.engine === undefined && await this.routesToDwi(revision)
+    const engine = request.engine ?? (routed ? DWI_ENGINE : this.config.defaultEngine)
     this.connection(engine)
     const phantom = request.phantom ?? this.defaultPhantom(engine)
-    const params = request.inlineParams?.name ?? request.params ?? this.config.defaultParams[`${engine}/${phantom}`] ?? this.config.defaultParams[phantom]
+    const takesParams = this.engineConfigs.get(engine)!.params
+    const params = !takesParams ? '' : request.inlineParams?.name ?? request.params ?? this.config.defaultParams[`${engine}/${phantom}`] ?? this.config.defaultParams[phantom]
     if (params === undefined) {
       const known = this.connection(engine).phantoms
       if (known !== null && !known.some(p => p.id === phantom)) {
@@ -396,12 +404,34 @@ export class PulseSimService extends Service {
     signal?.addEventListener('abort', () => { controller.abort(signal.reason) }, { once: true })
     const job: SimJob = { id, sessionId, rev: revision.rev, engine, phantom, params, author: request.author, state: 'queued', progress: null, queuedAt: Date.now(), startedAt: null }
     const done = new Promise<SimOutcome>((resolve) => {
-      this.jobs.set(id, { job, controller, resolve, request: { ...request, engine, phantom, params }, session, revision })
+      this.jobs.set(id, { job, controller, resolve, request: { ...request, engine, phantom, params, ...(routed ? { routed: true } : {}) }, session, revision })
     })
     queue.push(id)
     this.notify(sessionId)
     void this.pump(engine)
     return { id, done }
+  }
+
+  /**
+   * Whether a revision's sequence has diffusion weighting: a b above {@link DIFFUSION_B_THRESHOLD} between an
+   * excitation and its first readout (see `diffusionWeighting`). Remembered per model; a model that cannot be
+   * read counts as no diffusion, so the request goes to the default engine as before.
+   * Read only stored models so previewing the route never rebuilds a revision.
+   * @param revision - the revision.
+   * @returns true if the DWI engine is configured and the model has diffusion weighting.
+   */
+  async routesToDwi(revision: RevisionRecord): Promise<boolean> {
+    if (!this.connections.has(DWI_ENGINE)) return false
+    let b = this.diffusion.get(revision.modelHash)
+    if (b === undefined) {
+      try {
+        b = diffusionWeighting(await this.ctx.pulseSeq.model(revision.modelHash), DIFFUSION_B_THRESHOLD).bMax
+      } catch {
+        return false
+      }
+      this.diffusion.set(revision.modelHash, b)
+    }
+    return b > DIFFUSION_B_THRESHOLD
   }
 
   /**
@@ -449,7 +479,7 @@ export class PulseSimService extends Service {
     } else {
       const { request } = entry
       const failure: SimFailedRecord = {
-        id, rev: entry.revision.rev, engine: request.engine!, phantom: request.phantom!, settings: request.settings ?? {}, params: request.params!,
+        id, rev: entry.revision.rev, engine: request.engine!, phantom: request.phantom!, settings: request.settings ?? {}, ...(request.params ? { params: request.params } : {}),
         author: request.author, cause: request.cause, error: outcome,
       }
       if (record) appendPluginRecord(entry.session, SIM_FAILED_RECORD, failure)
@@ -494,23 +524,27 @@ export class PulseSimService extends Service {
         this.finish(id, { kind: 'input', message: `the ${job.engine} engine has no phantom "${job.phantom}"; phantoms: ${live.phantoms.map(p => p.id).join(', ')}` }, true)
         return
       }
-      let params: SimParams
-      try {
-        params = request.inlineParams === undefined ? await this.resolveWithLibrary(job, phantom.tissues, controller.signal) : inlineParams(request.inlineParams)
-      } catch (error) {
-        if (!(error instanceof ParamSetError)) throw error
-        this.finish(id, { kind: 'input', message: error.message }, true)
-        return
+      let params: SimParams | undefined
+      if (job.params !== '') {
+        try {
+          params = request.inlineParams === undefined ? await this.resolveWithLibrary(job, phantom.tissues, controller.signal) : inlineParams(request.inlineParams)
+        } catch (error) {
+          if (!(error instanceof ParamSetError)) throw error
+          this.finish(id, { kind: 'input', message: error.message }, true)
+          return
+        }
       }
-      const runParams: RunParams = {
+      const runParams: RunParams | undefined = params === undefined ? undefined : {
         set: params.set, hash: params.hash, entries: Object.fromEntries(Object.entries(params.tissues).map(([tissue, applied]) => [tissue, applied.id])),
         ...(request.inlineParams === undefined ? {} : { inline: true }),
       }
       const settings = canonicalSettings(request.settings ?? {})
-      const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, serverVersion: live.info.version, phantom: phantom.hash, params: params.hash, settings }))
+      const key = sha256Hex(JSON.stringify({ protocol: SIM_PROTOCOL, seqHash, engine: live.info.engine, engineVersion: live.info.engineVersion, serverVersion: live.info.version, phantom: phantom.hash, params: params?.hash ?? null, settings }))
       const base = {
-        id, rev: revision.rev, seq: revision.seq, engine: job.engine, engineVersion: live.info.engineVersion, phantom: phantom.id, settings, params: runParams,
+        id, rev: revision.rev, seq: revision.seq, engine: job.engine, engineVersion: live.info.engineVersion, phantom: phantom.id, settings,
+        ...(runParams === undefined ? {} : { params: runParams }),
         resultKey: `sha256:${key}`, seqHash, author: request.author, cause: request.cause,
+        ...(request.routed === true ? { routed: 'diffusion' as const } : {}),
       }
       const cached = await this.cachedReply(key)
       if (cached !== undefined) {
@@ -518,7 +552,7 @@ export class PulseSimService extends Service {
         return
       }
       await mkdir(this.resultDir, { recursive: true })
-      const reply = await connection.simulate({ seqText, seqHash, phantom: phantom.id, resultKey: key, settings, params }, {
+      const reply = await connection.simulate({ seqText, seqHash, phantom: phantom.id, resultKey: key, settings, ...(params === undefined ? {} : { params }) }, {
         signal: controller.signal,
         timeoutMs: this.config.timeoutMs,
         onprogress: (progress) => { job.progress = progress; this.notify(job.sessionId) },
@@ -612,12 +646,14 @@ export class PulseSimService extends Service {
   }
 }
 
-type RunIdentity = Omit<SimRunRecord, 'kind' | 'grid' | 'stats' | 'spectrum' | 'cached' | 'device' | 'timing' | 'warnings'>
+type RunIdentity = Omit<SimRunRecord, 'kind' | 'grid' | 'stats' | 'spectrum' | 'dwi' | 'cached' | 'device' | 'timing' | 'warnings'> & { routed?: 'diffusion' }
 
 /** The run record of an engine reply (fresh or from the cache), by result kind. */
 function runRecord(base: RunIdentity, reply: SimulateReply, cached: boolean): SimRunRecord {
   const ignoredPools = reply.params?.ignoredPools ?? 0
-  const common = { ...base, ...(ignoredPools > 0 && base.params !== undefined ? { params: { ...base.params, ignoredPools } } : {}), cached, device: reply.device, timing: reply.timing, warnings: reply.warnings, ...(reply.slice === undefined ? {} : { slice: reply.slice }) }
+  const { routed, ...identity } = base
+  const common = { ...identity, ...(ignoredPools > 0 && identity.params !== undefined ? { params: { ...identity.params, ignoredPools } } : {}), cached, device: reply.device, timing: reply.timing, warnings: reply.warnings, ...(reply.slice === undefined ? {} : { slice: reply.slice }) }
+  if (reply.kind === 'dwi') return { ...common, kind: 'dwi', dwi: reply.dwi, ...(routed === undefined ? {} : { routed }) }
   return reply.kind === 'spectrum' ? { ...common, kind: 'spectrum', spectrum: reply.spectrum } : { ...common, grid: reply.grid, stats: reply.stats }
 }
 

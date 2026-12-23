@@ -1,7 +1,7 @@
 /**
  * Session records of the simulation service (DSH plugin records) and the `[[sim:...]]` reference.
  */
-import type { AppliedSlice, SimGrid, SimSettings, SimStats, SpectrumStats } from './contract.ts'
+import type { AppliedSlice, DwiStats, SimGrid, SimSettings, SimStats, SpectrumStats } from './contract.ts'
 
 export const SIM_RUN_RECORD = 'plugin:pulseos/sim-run'
 export const SIM_FAILED_RECORD = 'plugin:pulseos/sim-failed'
@@ -32,7 +32,7 @@ interface RunCommon {
   engineVersion: string
   phantom: string
   settings: SimSettings
-  /** Absent only in session logs written before parameter sets existed. */
+  /** Absent for DWI and in session logs written before parameter sets existed. */
   params?: RunParams
   /** Present when the engine cut one slice out of a 3D phantom (the settings only say what was asked for). */
   slice?: AppliedSlice
@@ -54,8 +54,16 @@ export interface ImageRunRecord extends RunCommon { kind?: 'image'; grid: SimGri
 /** A finished spectral simulation (Z-spectrum). */
 export interface SpectrumRunRecord extends RunCommon { kind: 'spectrum'; spectrum: SpectrumStats }
 
+/** A finished DWI simulation (one slice of a spin-echo diffusion sequence). */
+export interface DwiRunRecord extends RunCommon {
+  kind: 'dwi'
+  dwi: DwiStats
+  /** Set when the service chose the engine because the sequence has diffusion weighting (the request named none). */
+  routed?: 'diffusion'
+}
+
 /** One finished simulation; its arrays are stored under `dataDir/sim/<hex of resultKey>/`. */
-export type SimRunRecord = ImageRunRecord | SpectrumRunRecord
+export type SimRunRecord = ImageRunRecord | SpectrumRunRecord | DwiRunRecord
 
 /** Failure kinds: engine `unavailable`, `input` (the engine rejected the sequence or settings), `engine`, `timeout`, `cancelled`, `superseded`. */
 export type SimFailureKind = 'unavailable' | 'input' | 'engine' | 'timeout' | 'cancelled' | 'superseded'
@@ -146,4 +154,6 @@ export interface EngineState {
   defaultPhantom: string
   /** The engine simulates MT and CEST exchange pools; false: the water pool only. */
   exchange: boolean
+  /** The engine takes a tissue parameter set; false (the DWI engine): the panel offers no set. Absent from older hosts: true. */
+  params?: boolean
 }

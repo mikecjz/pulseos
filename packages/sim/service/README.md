@@ -72,7 +72,7 @@ The stamp is written only after the step exits 0, so a failed or cancelled step 
 | Key | Default |
 |---|---|
 | `dataDir` | `<repo>/.pulseos-data` (results in `dataDir/sim`, logs in `dataDir/logs`) |
-| `engines` | `{ mrzero: {}, bmc: {} }`; see the engine defaults below |
+| `engines` | `{ mrzero: {}, bmc: {}, mrzero-dwi: {} }`; see the engine defaults below. A request that names no engine goes to `mrzero-dwi` (when configured) if the revision's sequence model has a b above 50 s/mm² between an excitation and its first readout (`diffusionWeighting` in `@pulseos/seq-protocol`, remembered per model; a model that cannot be read keeps `defaultEngine`). An explicit engine always wins; the run records `routed: 'diffusion'`. |
 | `defaultEngine` / `defaultPhantom` | `mrzero` / `brainweb-3d` (an engine's own `defaultPhantom` wins) |
 | `defaultParams` | `{ brainweb-3d: brainweb-3t, bmc/brainweb-3d: brainweb-cest-3t, brainweb-axial: brainweb-3t, tubes: tubes-3t, voxel: WM_3T_default_7pool_bmsim }`: the set when a request names none, by `<engine>/<phantom>` first, then by phantom |
 | `libraryDir` | `profiles/sim-library`; upstream YAML is read from `<dataDir>/sim-library` |
@@ -95,6 +95,8 @@ An engine's fields default by its ID (`resolveEngine`); a configured field overr
 | `device` (`local`) | `auto` (cuda when available, else cpu) | `auto` (the engine runs on the CPU) |
 | `defaultPhantom` | `null`: the service's `defaultPhantom` | `brainweb-3d` |
 | `exchange` | `false`: the water pool only; the panel hides MT/CEST parameter sets and a run reports the pools it ignored (`ignoredPools`) | `true` |
+
+`mrzero-dwi` is the `mrzero` image and uv project started with `serverArgs: ['--engine', 'mrzero-dwi']` (after the image in Docker, after `serve` locally), default phantom `pelvis_hands`, and `params: false`: its runs take no parameter set (the cache key has `params: null`, the record no `params`), and the panel shows no set picker for it. `serverArgs` and `params` are engine fields like the others.
 
 The parameter set of a request that names none comes from `defaultParams`: `bmc` on `brainweb-3d` uses `brainweb-cest-3t` (CEST pools for gm, wm and csf), mrzero on it `brainweb-3t`, and `bmc` on `voxel` `WM_3T_default_7pool_bmsim`. The upstream entries are downloaded when a run first needs them.
 

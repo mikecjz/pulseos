@@ -5,7 +5,8 @@ Tools: ``engine_info``, ``list_phantoms``, ``simulate``. ``simulate`` writes its
 sequence repetition when the caller passes a progress token, and stops between repetitions when
 the caller cancels.
 
-Configuration (flags or environment): ``--out``/``MRZERO_OUT`` result directory,
+Configuration (flags or environment): ``--engine``/``MRZERO_ENGINE`` (``mrzero``, the image engine, or
+``mrzero-dwi``, the spin-echo DWI path of :mod:`.dwi_server`), ``--out``/``MRZERO_OUT`` result directory,
 ``--phantoms``/``MRZERO_PHANTOMS`` phantom directory, ``--device``/``MRZERO_DEVICE``
 (``auto``, ``cpu``, ``cuda`` or ``cuda:N``).
 
@@ -183,6 +184,8 @@ def main(argv: list[str] | None = None) -> None:
     for p in (parser, serve):
         p.add_argument("--out", default=os.environ.get("MRZERO_OUT"))
         p.add_argument("--device", default=os.environ.get("MRZERO_DEVICE", "auto"))
+        p.add_argument("--engine", choices=("mrzero", "mrzero-dwi"), default=os.environ.get("MRZERO_ENGINE", "mrzero"),
+                       help="mrzero: image engine (default); mrzero-dwi: spin-echo DWI with Bloch-weighted selective RF")
     args = parser.parse_args(argv)
     if args.command == "prepare-phantoms":
         from .phantoms import prepare_brainweb
@@ -193,7 +196,12 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--out (or MRZERO_OUT) is required")
     mcp_fd = _isolate_stdout()
     device = _device(args.device)
-    server = build_server(Path(args.out), Path(args.phantoms), device)
+    if args.engine == "mrzero-dwi":
+        from .dwi_server import build_dwi_server
+
+        server = build_dwi_server(Path(args.out), Path(args.phantoms), device)
+    else:
+        server = build_server(Path(args.out), Path(args.phantoms), device)
 
     import anyio
     from mcp.server.stdio import stdio_server
