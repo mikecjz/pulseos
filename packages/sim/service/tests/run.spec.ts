@@ -39,6 +39,13 @@ beforeAll(async () => {
   const dataDir = join(scratch, 'data')
   await mkdir(join(dataDir, 'sim-library'), { recursive: true })
   await writeFile(syncedYamlPath(dataDir, 'Wang_3T--GM_3T_001_bmsim'), 'not the pinned file\n')
+  const local = join(scratch, 'local')
+  await mkdir(join(local, 'entries'), { recursive: true })
+  await mkdir(join(local, 'sets'))
+  await writeFile(join(local, 'sets', 'local-tubes.json'), JSON.stringify({
+    id: 'local-tubes', title: 'Local tubes', description: 'An extra set for tubes', phantoms: ['tubes'],
+    tissues: { '*': 'tubes-3t-fat-like' },
+  }))
   ctx = new Context()
   ctx.provide('pulseSeq', {
     current: () => revisions.at(-1),
@@ -47,7 +54,7 @@ beforeAll(async () => {
   })
   ctx.provide('sessionProjections', { register: () => Promise.resolve({ stateOf: () => ({ runs: [], lastFailure: null }) }) })
   await ctx.plugin(PulseSimService, {
-    dataDir, defaultEngine: 'fake',
+    dataDir, defaultEngine: 'fake', extraLibraryDirs: [local],
     defaultParams: { 'brainweb-axial': 'brainweb-3t', tubes: 'tubes-3t', 'brain-cest': 'brainweb-3t-csf', 'fake/brain-cest': 'brainweb-3t' },
     engines: { fake: { launcher: 'fake', fakeDelayMs: 0 } as EngineConfig }, idleShutdownMs: 0,
     // Nothing here may reach the real network: an upstream entry that is not synced is fetched from a closed port.
@@ -248,6 +255,16 @@ describe('queue', () => {
 })
 
 describe('parameter sets for pickers', () => {
+  it('offers a local set alongside the bundled ones and reuses a run with identical tissue YAML', async () => {
+    const sets = await sim.paramSets('tubes')
+    expect(sets.map(set => set.id)).toEqual(expect.arrayContaining(['local-tubes', 'tubes-3t']))
+    const local = await succeeded({ phantom: 'tubes', params: 'local-tubes' })
+    expect(local.params?.set).toBe('local-tubes')
+    expect(local.params?.entries['wm-like']).toBe('tubes-3t-fat-like')
+    const sameYaml = await succeeded({ phantom: 'tubes', params: 'tubes-3t-fat-like' })
+    expect(sameYaml).toMatchObject({ resultKey: local.resultKey, cached: true })
+  })
+
   it('lists sets for a phantom first, then the single-entry sets, and marks unsynced ones unavailable', async () => {
     const sets = await sim.paramSets('brainweb-axial')
     expect(sets[0]).toMatchObject({ id: 'brainweb-3t', implicit: false, available: true })

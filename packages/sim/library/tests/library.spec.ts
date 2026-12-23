@@ -203,3 +203,40 @@ function catchError(run: () => unknown): ParamSetError {
   }
   throw new Error('expected a ParamSetError')
 }
+
+describe('additional local libraries', () => {
+  const extra = { meta: pulseosMeta('insert'), yaml: yamlText(0.5) }
+  const pair = { ...tissueSet, id: 'new-pair', phantoms: ['custom'], tissues: { a: 'water', b: 'insert' } }
+
+  it('can reference earlier entries and leaves the original parameter hash alone', async () => {
+    const { fixture, library } = await load()
+    const local = makeLibrary([extra])
+    const sets = makeLibrary([], [pair])
+    const combined = await loadLibrary({ ...fixture, extraLibraryDirs: [local.libraryDir, sets.libraryDir] })
+    expect(resolveParams(combined, 'two-tissue', ['gm', 'wm'])).toEqual(resolveParams(library, 'two-tissue', ['gm', 'wm']))
+    expect(listSets(combined, 'custom')[0]).toMatchObject({ id: pair.id, implicit: false, available: true })
+    expect(resolveParams(combined, pair.id, ['a', 'b']).tissues).toEqual({
+      a: { id: 'water', yaml: yamlText(3) }, b: { id: 'insert', yaml: extra.yaml },
+    })
+    expect(resolveParams(combined, 'insert', ['c']).tissues.c?.yaml).toBe(extra.yaml)
+    await expect(loadLibrary({ ...fixture, extraLibraryDirs: [sets.libraryDir, local.libraryDir] })).rejects.toThrow(/new-pair.json.*unknown entry "insert"/)
+  })
+
+  it.each([
+    ['duplicate entry', 'water', ''],
+    ['entry shadows a set', 'two-tissue', ''],
+    ['set shadows an entry', '', 'water'],
+    ['duplicate set', '', 'two-tissue'],
+  ])('refuses %s', async (_case, entry, set) => {
+    const { fixture } = await load()
+    const local = makeLibrary(entry ? [{ ...extra, meta: pulseosMeta(entry) }] : [], set ? [{ ...tissueSet, id: set }] : [])
+    await expect(loadLibrary({ ...fixture, extraLibraryDirs: [local.libraryDir] })).rejects.toThrow(/already the ID/)
+  })
+
+  it('requires bundled YAML for extra entries and never consults the upstream cache for them', async () => {
+    const { fixture } = await load()
+    const local = makeLibrary([{ ...extra, meta: upstreamMeta('insert', extra.yaml) }])
+    fixture.syncUpstream('insert', extra.yaml)
+    await expect(loadLibrary({ ...fixture, extraLibraryDirs: [local.libraryDir] })).rejects.toThrow(/insert.meta.json.*pulseos/)
+  })
+})
