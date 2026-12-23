@@ -33,6 +33,9 @@ export type ScoutState =
   | { status: 'ready'; scout: ScoutResponse; volume: Volume }
   | { status: 'none'; error: string }
 
+/** Display preferences shared by the orthogonal planning and result views in this session. */
+export interface SliceGuides { lines: boolean; centre: boolean }
+
 export interface SimSnapshot {
   readonly status: 'loading' | 'ready' | 'unavailable'
   readonly error: string | null
@@ -47,8 +50,9 @@ export interface SimSnapshot {
   readonly pick: { rev: number | null; phantom: string | null; engine: string | null; params: string | null } & SlicePick
   /** Plan or result; null: plan until the first run, then result. */
   readonly mode: PanelMode | null
-  /** Crosshair of the three-pane views, world mm; null centres it on the planned slices. */
-  readonly cursor: Point3 | null
+  /** Scrolled positions in world mm, independent for each scout and result. */
+  readonly planes: Readonly<Record<string, Point3>>
+  readonly guides: SliceGuides
   /** List the MT/CEST parameter sets an engine that simulates the water pool only would otherwise hide. */
   readonly showExchangeSets: boolean
   readonly toast: string | null
@@ -61,7 +65,8 @@ export const NO_SLICE: SlicePick = { slice: null, orientation: null, fov: null, 
 
 const INITIAL: SimSnapshot = {
   status: 'loading', error: null, state: null, pinnedRun: null, view: 'image', phase: false,
-  viewerRev: null, pick: { rev: null, phantom: null, engine: null, params: null, ...NO_SLICE }, showExchangeSets: false, mode: null, cursor: null, toast: null, loaded: 0,
+  guides: { lines: true, centre: true },
+  viewerRev: null, pick: { rev: null, phantom: null, engine: null, params: null, ...NO_SLICE }, showExchangeSets: false, mode: null, planes: {}, toast: null, loaded: 0,
 }
 
 /**
@@ -113,30 +118,6 @@ export function prescriptionOf(pick: SlicePick, phantom: Pick<PhantomInfo, 'dims
     offset: pick.offset ?? [0, 0],
     slices: pick.slices ?? 1,
     spacing: pick.spacing ?? thickness,
-  }
-}
-
-/** Round to a tenth of a millimetre, the precision the slice controls keep. */
-const tenth = (mm: number) => Math.round(mm * 10) / 10
-
-/**
- * The picks that request a prescription, given the phantom: a value equal to its default stays null.
- * @param p - the prescription, e.g. after a drag.
- * @param phantom - the phantom as listed.
- * @param centres - default position per orientation.
- * @returns the picks.
- */
-export function picksOf(p: Prescription, phantom: Pick<PhantomInfo, 'dims' | 'fov'>, centres?: Record<SliceOrientation, number>): SlicePick {
-  const full = prescriptionOf({ ...NO_SLICE, orientation: p.orientation }, phantom, centres)
-  const fov: [number, number] = [tenth(p.fov[0]), tenth(p.fov[1])]
-  const offset: [number, number] = [tenth(p.offset[0]), tenth(p.offset[1])]
-  return {
-    orientation: p.orientation === 'axial' ? null : p.orientation,
-    slice: tenth(p.position) === tenth(full.position) ? null : tenth(p.position),
-    fov: fov[0] >= tenth(full.fov[0]) && fov[1] >= tenth(full.fov[1]) ? null : fov,
-    offset: offset[0] === 0 && offset[1] === 0 ? null : offset,
-    slices: p.slices > 1 ? p.slices : null,
-    spacing: p.slices > 1 && tenth(p.spacing) !== tenth(full.thickness) ? tenth(p.spacing) : null,
   }
 }
 
@@ -460,8 +441,12 @@ export class SimStore {
   togglePhase(): void { this.set({ phase: !this.snapshot.phase }) }
   toggleExchangeSets(): void { this.set({ showExchangeSets: !this.snapshot.showExchangeSets }) }
   setPick(patch: Partial<SimSnapshot['pick']>): void { this.set({ pick: { ...this.snapshot.pick, ...patch } }) }
+  setFov(side: number | null): void {
+    this.setPick({ fov: side === null ? null : [side, side] })
+  }
   setMode(mode: PanelMode): void { this.set({ mode }) }
-  setCursor(cursor: Point3 | null): void { this.set({ cursor }) }
+  setGuides(guides: SliceGuides): void { this.set({ guides }) }
+  setPlanes(key: string, planes: Point3): void { this.set({ planes: { ...this.snapshot.planes, [key]: planes } }) }
   dismissToast(): void { this.set({ toast: null }) }
 
   /** Show the latest run of a revision and phantom (a chip click); false when there is none. */
