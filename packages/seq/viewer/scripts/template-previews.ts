@@ -18,7 +18,7 @@ const interpreter = join(python, process.platform === 'win32' ? '.venv/Scripts/p
 
 const previews: TemplatePreview[] = []
 for (const template of templates) {
-  const request = { recipe: { bundled: template.name }, profile: { id: 'generic', directory: join(root, 'profiles/scanner') } }
+  const request = { recipe: { bundled: template.recipe ?? template.name }, params: template.params, profile: { id: 'generic', directory: join(root, 'profiles/scanner') } }
   const run = spawnSync(interpreter, ['-m', 'pulseos_seq.run'], { cwd: python, input: JSON.stringify(request), encoding: 'utf8', maxBuffer: 1 << 30 })
   const result = JSON.parse(run.stdout) as { ok: true; model: SequenceModel } | { ok: false; error: { message: string } }
   if (!result.ok) throw new Error(`${template.name}: ${result.error.message}`)

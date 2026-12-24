@@ -6,6 +6,46 @@
     "description": "PulseOS's own spoiled GRE recipe with named roles and parameters (FOV, matrix, TE, TR, flip angle, ...)."
   },
   {
+    "name": "se2d",
+    "title": "T1-weighted spin echo",
+    "origin": "pulseos",
+    "description": "2D Cartesian spin echo with TR 500 ms and TE 12 ms. Edit TR, TE or TI to change the contrast."
+  },
+  {
+    "name": "se2d_t2",
+    "recipe": "se2d",
+    "params": {
+      "TR": 4,
+      "TE": 0.09
+    },
+    "title": "T2-weighted spin echo",
+    "origin": "pulseos",
+    "description": "2D Cartesian spin echo with TR 4000 ms and TE 90 ms. Compare long and short T2 at the same T1."
+  },
+  {
+    "name": "se2d_mixed",
+    "recipe": "se2d",
+    "params": {
+      "TR": 1,
+      "TE": 0.06
+    },
+    "title": "Mixed T1/T2 spin echo",
+    "origin": "pulseos",
+    "description": "2D Cartesian spin echo with TR 1000 ms and TE 60 ms. Both recovery and decay affect the image."
+  },
+  {
+    "name": "se2d_ir",
+    "recipe": "se2d",
+    "params": {
+      "TR": 4,
+      "TE": 0.012,
+      "TI": 0.35
+    },
+    "title": "Inversion recovery spin echo",
+    "origin": "pulseos",
+    "description": "2D spin echo with a 180° inversion pulse. TR 4000 ms, TI 350 ms and TE 12 ms. Set TI to zero to disable inversion."
+  },
+  {
     "name": "pypulseq_gre",
     "title": "2D gradient echo",
     "origin": "pypulseq 1.5.0.post1 examples/scripts/write_gre.py",

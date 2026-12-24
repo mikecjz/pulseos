@@ -9,7 +9,7 @@ An MCP server (stdio) that simulates Pulseq `.seq` files with [MRzero-Core](http
 | Tool | Result |
 |---|---|
 | `engine_info` | Protocol, engine, versions (server, MRzero-Core, torch), device, GPU name, license. `engineVersion` names MRzero-Core and this server (for example `1.6.0+mrzero-mcp.0.2.0`), because it is part of the result cache key. |
-| `list_phantoms` | `brainweb-3d` and `brainweb-axial` (once prepared) and `tubes`, with content hashes |
+| `list_phantoms` | `brainweb-3d` and `brainweb-axial` (once prepared) plus `tubes` and `contrast-grid`, with content hashes |
 | `simulate(seqText, seqHash, phantom, resultKey, settings?, params?)` | Writes `image.c64`, `kspace.c64`, `signal.c64` (interleaved complex64) and `meta.json` to `<out>/<resultKey>/`; returns metadata, stats and timing |
 
 **Settings.** All optional:
@@ -31,7 +31,7 @@ An MCP server (stdio) that simulates Pulseq `.seq` files with [MRzero-Core](http
 | `slices` | 1 | Number of slices, 1 to 64, centred on `slice`. Each is simulated on its own, so the time grows with the count. |
 | `spacing` | the voxel size along the normal | Distance in mm between slice centres (2 mm on `brainweb-3d`: contiguous slices). Each slab is the voxel holding its position, so a spacing below the voxel size repeats slabs. Every slice must lie inside the phantom. |
 
-These settings apply to 3D phantoms (`brainweb-3d`). The reply and `meta.json` then carry `slice: {orientation, position, thickness, fov}`, plus `offset` when the region is not centred and `slices`, `spacing` and `positions` (each slab's centre) for a stack: the position is the centre of the slab actually cut (mm from the phantom centre along the normal), the thickness is the voxel size along it, and `fov` is the in-plane extent (u, v) in mm. B0, B1 and the tissue maps are cut from the same voxels. A coronal or sagittal slice of `brainweb-3d` is not square (216 x 180 mm for coronal); the simulation grid follows the slab's own extents. A slice without tissue is an input error. `tubes` and `brainweb-axial` are already one slice: they ignore these settings and return no `slice`.
+Slice settings apply to 2D sequences on 3D phantoms (`brainweb-3d`). The reply and `meta.json` then carry `slice: {orientation, position, thickness, fov}`, plus `offset` when the region is not centred and `slices`, `spacing` and `positions` (each slab's centre) for a stack: the position is the centre of the slab actually cut (mm from the phantom centre along the normal), the thickness is the voxel size along it, and `fov` is the in-plane extent (u, v) in mm. B0, B1 and the tissue maps are cut from the same voxels. A coronal or sagittal slice of `brainweb-3d` is not square (216 x 180 mm for coronal); the simulation grid follows the slab's own extents. A slice without tissue is an input error. `tubes`, `contrast-grid` and `brainweb-axial` are already one slice: they ignore these settings and return no `slice`.
 
 **Stacks.** With `slices` > 1 every array gains a leading slice axis, in order of increasing position: `signal` `[S, adc, samples]`, `kspace` and `image` `[S, ny, nx]`, and `grid.slices` is S. The tissue means and the peaks cover every slice; a slice of the stack without tissue is simulated as zero with a warning (all of them empty is an input error). Progress counts repetitions over all slices.
 
@@ -56,13 +56,22 @@ params: { set: "tubes-3t", hash: "sha256:<hex>", tissues: { "<phantom tissue or 
 
 Maps are rebuilt from the phantom's tissue fraction maps: `PD = sum(pd_t * fraction_t)`, T1 and T2 are the PD-weighted means, and voxels without PD keep the phantom's values. T2' and D stay the phantom's. `b0_inhom` and `rel_b1` act on whole maps, so the entries in use must agree; otherwise the call fails naming the two entries. The `b0` setting set to false drops the whole B0 map, offset included. Numbers written without a dot, such as `62e-3`, are accepted as upstream files use them. Bad YAML, a missing `water_pool`, or a non-positive `t1`, `t2` or `f` fails naming the entry and field. MRzero models the water pool only, so use the Bloch-McConnell engine for exchange effects.
 
-**Pipeline.** The `.seq` is parsed by MRzero. The Cartesian grid and FOV are inferred from the ADC trajectory. Then the PDG pre-pass and main pass run, and the image is reconstructed by a centred inverse FFT. That FFT equals MRzero's adjoint operator in magnitude, which `tests/test_simulate.py` checks; the adjoint itself is a dense DFT that does not fit 256² into 16 GB. Non-Cartesian trajectories fall back to the adjoint.
+## Tagged acquisitions
+
+Set `PulseOSTags` in the Pulseq `[DEFINITIONS]` section. The engine also accepts `Tags`, `Dimension` and `Trajectory` for geometry. Tags are case-insensitive. See the [recipe example](../../README.md#choose-the-simulation-automatically).
+
+- **3D** keeps the full phantom in one PDG simulation. For Cartesian readouts, x, y and z must each have regularly spaced samples forming one complete volume in any order. The engine derives the matrix and FOV from the samples. A centred 3D inverse FFT reconstructs the volume. Slice planning does not apply.
+- **non-cartesian** uses the sampled coordinates for a density-compensated adjoint NUFFT in two dimensions or, together with **3D**, three. Specify `FOV` in metres (three components) and `Matrix` in voxels (x y or x y z, 2–512 per axis, at most 256³ total). If omitted, the engine estimates isotropic radial spacing and the sampled extent and warns. Use explicit values for spirals, anisotropic grids and oversampled readouts. K-space is the FFT of the image for display. Signal remains the acquired data.
+- **2D non-cartesian** explicitly projects varying kz onto the slice centre. The radial UTE example uses this approximation for its paired half-pulses. It omits through-plane dephasing and slice-profile effects. For a volume use **3D non-cartesian**.
+- **Untagged** imaging retains the 2D Cartesian path and its checks. All paths require equal numbers of samples per acquiring repetition. A 3D acquisition returns `grid.nz`, `grid.fovZ` in metres and `[nz, ny, nx]` image and k-space arrays. Its raw signal is `[adcCount, samplesPerAdc]`. A prescribed 2D stack instead has `grid.slices` and a leading slice axis on all three arrays.
+
+**Pipeline.** The `.seq` is parsed by MRzero. The Cartesian grid and FOV are inferred from the ADC trajectory. Then the PDG pre-pass and main pass run, and the image is reconstructed by a centred inverse FFT. That FFT equals MRzero's adjoint operator in magnitude, which `tests/test_simulate.py` checks; the adjoint itself is a dense DFT that does not fit 256² into 16 GB. Slightly off-grid Cartesian lines fall back to the adjoint.
 
 **Progress and cancellation.** `notifications/progress` is sent once per sequence repetition, at most 10/s. Cancellation stops the simulation between repetitions. Jobs run one at a time per server.
 
 **Errors.** Errors in the input (unreadable `.seq`, unsupported sequence, unknown phantom, bad settings or params) are returned as plain messages. Unexpected failures start with `engine error:`.
 
-**Sequences the engine rejects.** The engine reconstructs single-slice 2D Cartesian sequences. Each message says what was found:
+**Sequences the engine rejects.** The last three checks below apply to untagged 2D imaging.
 
 | Found | Message starts |
 |---|---|
@@ -82,9 +91,44 @@ Cartesian data that is slightly off the grid (for example ramp sampling) is stil
 
 Phantoms:
 
+- **`contrast-grid`** has four synthetic vials at PD 1 with uniform B0 and B1. The default set varies T1 left to right and T2 top to bottom. See [Compare T1 and T2 contrast](../../README.md#compare-t1-and-t2-contrast). `tests/test_contrast.py` exports the gallery presets through the PulseOS build runner in a separate process and checks their reconstructed vial means on CPU.
 - **`tubes`**: six vials with distinct T1/T2 (fat-, WM-, GM- and CSF-like, long T2, short T2), 200 mm FOV, generated in code.
 - **`brainweb-axial`**: one 1 mm axial slice of BrainWeb subject 04 through the lateral ventricles. It uses the 3 T tissue values from MRzero's BrainWeb table and synthetic B0/B1 maps. `mrzero-mcp prepare-phantoms --phantoms <dir>` downloads it once (needs network). The Docker image bakes it into `/opt/phantoms` at build time, because the container runs without network. BrainWeb: https://brainweb.bic.mni.mcgill.ca/
 - **`brainweb-3d`** (the host's default phantom): the whole head of the same subject at 2 mm isotropic, 108 x 108 x 90 voxels, with 3D synthetic B0/B1 maps; prepared together with `brainweb-axial`. A 2D sequence is simulated on one 2 mm slice of it, chosen with the settings `slice`, `orientation` and `fov`; by default the axial slice in the middle of the brain. 3D sequences are still rejected, as on every phantom.
+
+## DWI engine (`mrzero-dwi`)
+
+`mrzero-mcp serve --engine mrzero-dwi` (or `MRZERO_ENGINE=mrzero-dwi`) serves the spin-echo DWI path from the same package, environment and image. It is the method of the `mrzero-seq-sim` skill (`src/mrzero_mcp/mr0lib`, vendored from it and published here under this package's AGPL-3.0-only license with Yi's agreement, 2026-12-22): MRzero plays the real gradients, timing, relaxation, diffusion and B0, while everything selective (2D RF, sinc 90/180, SPAIR/fat-sat), which MRzero's instantaneous RF cannot do, enters as a per-voxel weight from a Cayley–Klein Bloch simulation of the actual pulses:
+
+```
+weight = Σ_z conj(Mxy90) · |β180|² × steady-state prep Mz
+```
+
+Each weight × source mask (in-FOV, outer body, hands) is one MRzero coil, so one run per (b, direction) gives the total image, the in-FOV-only reference and the alias split by source. The `.seq` is simulated as it is (the carrier copies its rows byte for byte, with the prep RF as a delay).
+
+**What it accepts.** Spin echo only: one ~90° excitation and one ~180° refocusing pulse per shot, optional non-selective prep pulses (fat-sat). Spiral (one ADC per shot) and EPI (one ADC per line) readouts, both reconstructed with a NUFFT (torchkbnufft, Pipe DCF) on the k-space the gradients design. Gradient echo, low-flip, twice-refocused and y-selective RF are input errors naming what was found. Shots are segmented and grouped by (b, direction) from the gradient-integrated b-matrix; repeated shots with the same k-space are averages and are simulated once. TR, TE and the prep TI/period are measured from the sequence.
+
+**Settings.** All optional:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `convention` | `siemens_xa` | RF phase convention: `siemens_xa` (the scanner applies a phase baked into the RF shape with the opposite sign) or `builder` (pypulseq physics) |
+| `slice` | the phantom's middle (0 for a 2D phantom) | mm; the sequence's slice nearest to it is simulated (a warning when none is within 0.6 mm). On `brainweb-3d` the phantom is cut axially at that slice's position |
+| `sliceIndex` | | index into the sequence's `SlicePositions`, instead of `slice` |
+| `bValues` | all (on the CPU: the lowest and highest, with a warning) | b-values to simulate; ADC needs two |
+| `b0` | true | use the phantom's B0 map (`real` for the pelvis phantoms); false for B0 zero |
+| `dummyShots` | 1 | copies of the first interleaf without ADC before each carrier, for steady state |
+| `normalise` | true | scale the weight to 1 at x = 0, water on resonance |
+| `maxStates`, `minStateMag`, `minSignal` | 200, 1e-4, 1e-4 | PDG thresholds |
+| `fov`, `offset` | | in-plane crop of a 3D phantom, as for `mrzero` |
+
+**Phantoms.** `pelvis_hands` and `pelvis_no_hands` (built in code: the 2D-RF design phantom of run 2026-11-01, fat as its own species at −3.45 ppm, `real` B0 map assumed), and `brainweb-3d` / `brainweb-axial` when prepared. Voxel-map phantoms go through an adapter (`MapPhantom`): water only, no fat chemical shift, ROI = the tissue holding at least half of a voxel.
+
+**Result (`kind: "dwi"`).** Parts, all `[.., ny, nx]` with row 0 = +y: `dwi` complex64 `[G, ny, nx]` (the total image per (b, direction) group, in `dwi.groups` order), `sources` complex64 `[G, S, ny, nx]` (per source, `dwi.sources` order, in-FOV first), `trace`, `infov` and `truth` float32 `[B, ny, nx]` (geometric-mean trace per b of the total image, of the in-FOV-only image, and the analytic truth), `adc` float32 `[3, ny, nx]` (total, in-FOV, truth; 1e-3 mm²/s; only with two or more b-values) and `rois` float32 `[ny, nx]` (1 + index into `dwi.rois`). The `dwi` summary holds the group table, metrics per (b, ROI) (NRMSE total vs in-FOV-only over the FOV circle, ROI trace, alias RMS %, ROI ADC total / in-FOV / truth), the measured timing, the sequence slice, the RF table and `kRelativeErrorMax` (MRzero k vs the gradient integral). The truth is the ideal image of this excitation (it contains the weights), so NRMSE vs in-FOV measures aliasing, not resolution.
+
+**Limits.** One slice, noise-free, uniform coil, no eddy currents/GIRF, assumed B0. A partial-Fourier EPI is reconstructed as a zero-filled NUFFT adjoint, with a warning. The Bloch weight uses float64 and costs minutes per exc/ref pair on GPUs with slow FP64 (about 8 min on a TITAN RTX for the 2D-RF spiral masters, 3 min on an L40S); a normal sinc SE-EPI takes seconds to a minute.
+
+**Validation.** `tests/test_mr0lib.py` (the skill's 15 CPU checks), `tests/test_dwi.py` (a normal SE-EPI DWI built by `tests/data/make_dwi_fixtures.py`: in-FOV ADC within 0.5% of truth on a water phantom at B0 zero; input errors; the server over MCP) and the opt-in GPU regression `tests/test_dwi_regression.py` against the archived metrics of run 2026-11-09_194042 (set `MR0_REGRESSION_DIR`).
 
 ## Run
 

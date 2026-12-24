@@ -1,0 +1,18 @@
+{
+  "id": "contrast-grid-bottom-left",
+  "title": "Contrast grid bottom-left (T1 500 ms, T2 150 ms)",
+  "source": {
+    "kind": "pulseos"
+  },
+  "references": [],
+  "appliesTo": {
+    "tissues": [
+      "bottom-left"
+    ],
+    "phantoms": [
+      "contrast-grid"
+    ]
+  },
+  "exchangePools": 0,
+  "notes": "Synthetic test values for the equal-density contrast grid. Times in seconds."
+}

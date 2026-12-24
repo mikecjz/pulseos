@@ -1,15 +1,15 @@
 /** Per-session state of the Simulation page, shared by the page and the `[[sim:...]]` chips. */
 import type { ParamSetInfo } from '@pulseos/sim-library'
 import type { SequenceModel, ShownSequenceChannel } from '@pulseos/seq-protocol'
-import { decodePart, FLOAT_PARTS, fovPair, SLICE_ORIENTATIONS, type EngineState, type PhantomInfo, type SimPart, type SimRunRecord, type SimSettings, type SliceOrientation } from '@pulseos/sim-protocol'
+import { decodePart, DWI_ENGINE, parseBValues, FLOAT_PARTS, fovPair, SLICE_ORIENTATIONS, type EngineState, type PhantomInfo, type SimPart, type SimRunRecord, type SimSettings, type SliceOrientation } from '@pulseos/sim-protocol'
 import { SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_SCOUT_PATH, SIM_STATE_PATH, SHAPE_HEADER, type ScoutResponse, type SimPanelState } from '../routes.ts'
 import type { Point3, Prescription, Volume } from './ortho.ts'
 
 /** The sequence viewer's model route (`@pulseos/seq-viewer`); used to name ADC events. */
 const MODEL_PATH = '/api/pulseos.model'
 
-/** Views of an imaging run (`image`, `kspace`, `signal`) and of a spectral run (`zspec`, `asym`). */
-export type SimView = 'image' | 'kspace' | 'signal' | 'zspec' | 'asym'
+/** Views of an imaging run (`image`, `kspace`, `signal`), of a spectral run (`zspec`, `asym`) and of a DWI run (`trace`, `adc`, `groups`, `alias`). */
+export type SimView = 'image' | 'kspace' | 'signal' | 'zspec' | 'asym' | 'trace' | 'adc' | 'groups' | 'alias'
 
 /** A decoded stored array, row-major `[rows, cols]` (`shape` has every axis): interleaved re/im for complex parts, plain values for float32 parts. */
 export interface PartArray { rows: number; cols: number; data: Float32Array; shape?: number[] }
@@ -44,7 +44,7 @@ export interface SimSnapshot {
   /** Revision the Sequence viewer shows; null until it has shown something. */
   readonly viewerRev: number | null
   /** Picker values; null means the viewer's revision (else the latest) / the configured default / the engine's default slice. */
-  readonly pick: { rev: number | null; phantom: string | null; engine: string | null; params: string | null } & SlicePick
+  readonly pick: { rev: number | null; phantom: string | null; engine: string | null; params: string | null; bValues?: string } & SlicePick
   /** Plan or result; null: plan until the first run, then result. */
   readonly mode: PanelMode | null
   /** Crosshair of the three-pane views, world mm; null centres it on the planned slices. */
@@ -210,6 +210,15 @@ export function targetRev(snap: SimSnapshot): number | null {
   return snap.pick.rev ?? snap.viewerRev ?? snap.state?.revisions.at(-1)?.rev ?? null
 }
 
+export function autoRoute(snap: SimSnapshot): SimPanelState['route'] {
+  const route = snap.state?.route
+  return route?.rev === targetRev(snap) ? route : undefined
+}
+
+export function selectedEngine(snap: SimSnapshot): string {
+  return snap.pick.engine ?? autoRoute(snap)?.engine ?? snap.state?.defaults?.engine ?? ''
+}
+
 /**
  * The set a simulation of a phantom uses when the picker names none.
  * @param state - panel state.
@@ -299,7 +308,11 @@ export class SimStore {
     if (this.unfollow !== undefined) return
     const channel = this.viewer()
     if (channel === undefined) return
-    const read = () => { this.set({ viewerRev: channel.get(this.sessionId)?.rev ?? null }) }
+    const read = () => {
+      const viewerRev = channel.get(this.sessionId)?.rev ?? null
+      if (viewerRev === this.snapshot.viewerRev) return
+      this.set({ viewerRev })
+    }
     this.unfollow = channel.subscribe((id) => { if (id === this.sessionId) read() })
     read()
   }
@@ -312,7 +325,19 @@ export class SimStore {
   }
 
   private set(patch: Partial<SimSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch }
+    const next = { ...this.snapshot, ...patch }
+    if (targetRev(next) !== targetRev(this.snapshot)) {
+      // Manual overrides and custom phantoms belong to the revision they were selected on.
+      next.pick = { ...next.pick, engine: null, phantom: null, params: null, bValues: '', ...NO_SLICE }
+    } else if (this.snapshot.state && selectedEngine(next) !== selectedEngine(this.snapshot)) {
+      next.pick = { ...next.pick, phantom: null, params: null, bValues: '', ...NO_SLICE }
+    }
+    // The state route reports the automatic engine for one revision. Ignore changes
+    // to the sequence viewer while the simulation toolbar pins a revision.
+    if (next.state && (next.pick.rev ?? next.viewerRev) !== (this.snapshot.pick.rev ?? this.snapshot.viewerRev)) {
+      void this.refreshAfterWrite()
+    }
+    this.snapshot = next
     for (const listener of this.listeners) listener()
   }
 
@@ -348,7 +373,8 @@ export class SimStore {
     this.followViewer()
     let state: SimPanelState
     try {
-      const response = await fetch(api(SIM_STATE_PATH, { sessionId: this.sessionId }), { credentials: 'same-origin' })
+      const rev = this.snapshot.pick.rev ?? this.snapshot.viewerRev
+      const response = await fetch(api(SIM_STATE_PATH, { sessionId: this.sessionId, ...(rev === null ? {} : { rev }) }), { credentials: 'same-origin' })
       if (!response.ok) throw await failure(response)
       state = await response.json() as SimPanelState
     } catch (error) {
@@ -484,7 +510,7 @@ export class SimStore {
   }
 
   /** Queue a simulation with the picker values (or explicit overrides). */
-  async simulate(overrides: Partial<SimSnapshot['pick']> = {}): Promise<void> {
+  async simulate(overrides: Partial<SimSnapshot['pick']> & { settingsFrom?: string } = {}): Promise<void> {
     const pick = { ...this.snapshot.pick, ...overrides }
     const params: Record<string, string | number> = { sessionId: this.sessionId }
     const rev = pick.rev ?? this.snapshot.viewerRev
@@ -492,8 +518,13 @@ export class SimStore {
     if (pick.phantom !== null) params.phantom = pick.phantom
     if (pick.engine !== null) params.engine = pick.engine
     if (pick.params !== null) params.params = pick.params
-    Object.assign(params, sliceQuery(pick))
     try {
+      if (pick.settingsFrom) params.settingsFrom = pick.settingsFrom
+      else if (!autoRoute(this.snapshot)?.volume || rev !== null && rev !== targetRev(this.snapshot)) Object.assign(params, sliceQuery(pick))
+      if ((pick.engine ?? selectedEngine(this.snapshot)) === DWI_ENGINE) {
+        const values = parseBValues(pick.settingsFrom ? overrides.bValues : pick.bValues)
+        if (values) params.bValues = values.join(',')
+      }
       const response = await fetch(api(SIM_RUN_PATH, params), { method: 'POST', credentials: 'same-origin' })
       if (!response.ok) throw await failure(response)
       // Follow the new run when it lands.

@@ -387,8 +387,9 @@ export class PulseSeqService extends Service {
     const revision = rev === undefined ? state.revisions.at(-1) : state.revisions.find(r => r.rev === rev)
     if (revision === undefined) {
       if (rev !== undefined) throw new Error(`there is no revision r${rev}`)
-      const source = await this.bundledSource(this.config.defaultRecipe)
-      return { source, hash: sha256(source), bundled: this.config.defaultRecipe }
+      const bundled = this.resolveTemplate(this.config.defaultRecipe).recipe
+      const source = await this.bundledSource(bundled)
+      return { source, hash: sha256(source), bundled }
     }
     const record = state.recipes[revision.recipeHash]
     if (record === undefined) throw new Error(`the session log has no recipe ${revision.recipeHash}`)
@@ -397,7 +398,7 @@ export class PulseSeqService extends Service {
 
   /**
    * Templates a session can start from: bundled recipes listed in `templates.json` in the recipe
-   * directory (the native gre2d recipe and pypulseq's example sequences). Build one with
+   * directory (native recipes, their presets and pypulseq examples). Build one with
    * `build(session, { bundled: name })`.
    * @returns the catalogue; empty when the directory has none.
    */
@@ -519,6 +520,7 @@ export class PulseSeqService extends Service {
     let recipeSource: string
     let bundled: string | null = null
     let baseParams: Record<string, number> = current?.params ?? {}
+    let params = request.params ?? {}
     let kind: RevisionKind
     if (request.restore !== undefined) {
       const target = state.revisions.find(r => r.rev === request.restore)
@@ -535,23 +537,21 @@ export class PulseSeqService extends Service {
       recipeSource = record.source
       baseParams = target.params
       kind = current === undefined ? 'init' : 'code'
-    } else if (request.bundled !== undefined) {
-      if (!isName(request.bundled)) throw new Error(`"${request.bundled}" is not a recipe name`)
-      recipeSource = await this.bundledSource(request.bundled)
-      bundled = request.bundled
+    } else if (request.bundled !== undefined || (current === undefined && request.recipeSource === undefined)) {
+      const template = this.resolveTemplate(request.bundled ?? this.config.defaultRecipe)
+      bundled = template.recipe
+      recipeSource = await this.bundledSource(bundled)
+      params = { ...template.params, ...params }
       baseParams = {}
       kind = current === undefined ? 'init' : 'code'
     } else if (request.recipeSource !== undefined) {
       recipeSource = request.recipeSource
       kind = current === undefined ? 'init' : 'code'
     } else {
-      const recipe = await this.recipe(session, undefined, sequence)
-      recipeSource = recipe.source
-      bundled = current === undefined ? recipe.bundled : null
-      kind = current === undefined ? 'init' : 'param'
+      recipeSource = (await this.recipe(session, undefined, sequence)).source
+      kind = 'param'
     }
     const recipeHash = sha256(recipeSource)
-    const params = request.params ?? {}
     const fail = (error: BuildError): BuildOutcome => {
       const failure: BuildFailedRecord = { sequence, cause: request.cause, kind, author: request.author, recipeHash, params, error }
       appendPluginRecord(session, BUILD_FAILED_RECORD, failure)
@@ -616,7 +616,13 @@ export class PulseSeqService extends Service {
     return { id, directory: this.ctx.scannerProfile.directory }
   }
 
+  private resolveTemplate(name: string) {
+    const template = this.templates().find(t => t.name === name)
+    return { recipe: template?.recipe ?? name, params: template?.params }
+  }
+
   private async bundledSource(name: string): Promise<string> {
+    if (!isName(name)) throw new Error(`"${name}" is not a recipe name`)
     try {
       return await readFile(join(this.config.recipeDirectory, `${name}.py`), 'utf8')
     } catch (error) {

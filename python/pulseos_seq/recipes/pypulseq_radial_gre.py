@@ -110,6 +110,9 @@ def main(plot: bool = False, write_seq: bool = False, seq_filename: str = 'gre_r
         print('Timing check failed! Error listing follows:')
         print(error_report)
 
+    seq.set_definition("PulseOSTags", "2D non-cartesian")
+    seq.set_definition("FOV", [fov, fov, slice_thickness])
+    seq.set_definition("Matrix", [Nx, Nx])
     return seq
 
 

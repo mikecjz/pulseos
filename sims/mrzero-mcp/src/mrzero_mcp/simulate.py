@@ -1,4 +1,4 @@
-"""One simulation: Pulseq text + phantom -> ADC signal, Cartesian k-space and image.
+"""One simulation: Pulseq text + phantom -> ADC signal, k-space and image.
 
 Runs synchronously in a worker thread. ``progress(done, total)`` is called once per sequence
 repetition and may raise :class:`Cancelled` to stop between repetitions.
@@ -21,16 +21,13 @@ import torch
 from .params import ParamsError, apply_params, resolve_params
 from .phantoms import PhantomMaps, cut_phantom, plane
 from .slab import SETTINGS_KEYS, SliceError, SlicePrescription
+from .trajectory import Nufft, SimulationError, definitions, noncart_grid, volume_grid
 
 MAX_RESOLUTION = 256
 
 
 class Cancelled(Exception):
     """The caller cancelled the simulation."""
-
-
-class SimulationError(Exception):
-    """The inputs cannot be simulated; the message is shown to the user."""
 
 
 @dataclass
@@ -115,7 +112,7 @@ def _progress_hook(progress: Callable[[int, int], None]):
         main_pass.tqdm = original
 
 
-_SUPPORTED = "the MRzero engine reconstructs single-slice 2D Cartesian sequences only"
+_SUPPORTED = "untagged sequences use 2D Cartesian reconstruction, set PulseOSTags to 3D or non-cartesian as appropriate"
 
 
 def _grid(kspace: np.ndarray, samples_per_adc: int) -> dict:
@@ -140,7 +137,7 @@ def _grid(kspace: np.ndarray, samples_per_adc: int) -> dict:
         raise SimulationError(
             f"the ADC trajectory is not a set of readout lines along kx: {ny} readout{'s' if ny != 1 else ''} cover "
             f"{len(lines)} distinct ky position{'s' if len(lines) != 1 else ''} and ky changes by up to {spread:.3g} 1/m within one readout "
-            f"(radial, spiral, EPI and single-readout trajectories are not supported); {_SUPPORTED}")
+            f"(check for radial, spiral, EPI or single-readout trajectories); {_SUPPORTED}")
     if len(lines) < ny:
         raise SimulationError(
             f"the sequence acquires {ny} readout lines at only {len(lines)} distinct ky positions; repeated lines "
@@ -160,6 +157,13 @@ def _wrap_warning(phantom: PhantomMaps, fov: list[float]) -> str | None:
         return None
     size = [phantom.fov[i] / phantom.PD.shape[i] for i in (0, 1)]
     half = [float(np.abs((occupied[:, i] + 0.5) * size[i] - phantom.fov[i] / 2).max() + size[i] / 2) for i in (0, 1)]
+    if len(fov) == 3:
+        nz = phantom.PD.shape[2]
+        planes = np.flatnonzero(phantom.PD.max(axis=(0, 1)) > 0)
+        half.append(float(np.max(np.abs(planes - nz // 2))) * phantom.fov[2] / nz)
+        if 2 * half[2] > fov[2] * 1.01:
+            return (f'phantom "{phantom.id}" extends beyond the z field of view ({fov[2] * 1000:.0f} mm). '
+                    'The volume wraps around and tissue means can mix tissues.')
     if all(2 * half[i] <= fov[i] * 1.01 for i in (0, 1)):
         return None
     return (f'phantom "{phantom.id}" fills {2 * half[0] * 1e3:.0f} x {2 * half[1] * 1e3:.0f} mm around the centre but the sequence\'s '
@@ -171,44 +175,53 @@ def _declared_version(seq_text: str) -> str:
     return f" (it declares Pulseq version {'.'.join(match.groups())}; MRzero reads 1.5)" if match else ""
 
 
-def _tissue_sums(phantom: PhantomMaps, image: np.ndarray, fov: list[float]) -> dict[str, tuple[float, int]]:
+def _tissue_sums(phantom: PhantomMaps, image: np.ndarray, fov: list[float], z: int = 0) -> dict[str, tuple[float, int]]:
     """Sum of the image magnitude and voxel count inside each tissue (voxels at least 80% that tissue), nearest-neighbour mapped."""
     ny, nx = image.shape
     pnx, pny, _ = phantom.PD.shape
-    xs = (np.arange(nx) - nx / 2 + 0.5) * fov[0] / nx
-    ys = (np.arange(ny) - ny / 2 + 0.5) * fov[1] / ny
-    ys = ys[::-1]  # image row 0 is +y
-    jx = np.round(xs / (phantom.fov[0] / pnx) + pnx / 2 - 0.5).astype(int)
-    jy = np.round(ys / (phantom.fov[1] / pny) + pny / 2 - 0.5).astype(int)
+
+    def indices(n: int, pn: int, axis: int) -> np.ndarray:
+        # A volume's centred FFT places index n // 2 at the origin.
+        centre = n // 2 if len(fov) == 3 else (n - 1) / 2
+        origin = pn // 2 if len(fov) == 3 else (pn - 1) / 2
+        metres = (np.arange(n) - centre) * fov[axis] / n
+        return np.rint(metres / (phantom.fov[axis] / pn) + origin).astype(int)
+
+    jx = indices(nx, pnx, 0)
+    jy = indices(ny, pny, 1)[::-1]  # image row 0 is +y
     vx, vy = (jx >= 0) & (jx < pnx), (jy >= 0) & (jy < pny)
     sums = {}
     mag = np.abs(image)
     for name, mask in phantom.tissues.items():
         sampled = np.zeros((ny, nx), np.float32)
-        sampled[np.ix_(vy, vx)] = mask[:, :, 0][np.ix_(jx[vx], jy[vy])].T
+        sampled[np.ix_(vy, vx)] = mask[:, :, z][np.ix_(jx[vx], jy[vy])].T
         pure = sampled >= 0.8
         sums[name] = (float(mag[pure].sum()), int(pure.sum()))
     return sums
 
 
-def _simulate_plane(mr0, seq, kspace: np.ndarray, grid: dict, phantom: PhantomMaps, settings: Settings, device: str,
-                    progress: Callable[[int, int], None], timing: dict[str, float], seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, float]:
-    """Simulate one slice: returns the signal [adc * samples], k-space and image [ny, nx], the simulation grid size and the noise-free signal peak."""
+def _simulate_acquisition(mr0, seq, kspace: np.ndarray, grid: dict, phantom: PhantomMaps, settings: Settings, device: str,
+                    progress: Callable[[int, int], None], timing: dict[str, float], seed: int, nufft: Nufft | None) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, float]:
+    """Simulate one 2D slice or a single 3D encoding, with one continuous signal in acquisition order."""
     nx, ny = grid["nx"], grid["ny"]
     t = time.perf_counter()
     res = settings.resolution or min(max(nx, ny), MAX_RESOLUTION)
     # Voxel size in mm per axis (the in-plane grid is not square for a coronal or sagittal slice); the origin is the first voxel's centre.
     size = [phantom.fov[i] / phantom.PD.shape[i] * 1000 for i in range(3)]
+    depth = min(grid.get("nz", 1), settings.resolution or MAX_RESOLUTION)
     affine = torch.tensor([
         [size[0], 0, 0, -phantom.fov[0] * 500 + size[0] / 2],
         [0, size[1], 0, -phantom.fov[1] * 500 + size[1] / 2],
-        [0, 0, phantom.fov[2] * 1000, 0],
+        [0, 0, size[2], -phantom.fov[2] * 500 + size[2] / 2],
     ], dtype=torch.float32)
+    if "nz" in grid:
+        # MRzero preserves the voxel at index n//2 when resampling, as does the centred FFT.
+        affine[:, 3] = -torch.tensor(size) * torch.tensor([n // 2 for n in phantom.PD.shape])
     B0 = phantom.B0 if settings.b0 else np.zeros_like(phantom.B0)
     B1 = phantom.B1 if settings.b1 else np.ones_like(phantom.B1)
     obj = mr0.VoxelGridPhantom(phantom.PD, phantom.T1, phantom.T2, phantom.T2dash, phantom.D, B0, B1,
                                torch.ones(1, *phantom.PD.shape), affine)
-    data = obj.interpolate(res, res, 1).build()
+    data = obj.interpolate(res, res, depth).build()
     if device.startswith("cuda"):
         # The server selected the device with torch.cuda.set_device at startup.
         data = data.cuda()
@@ -233,7 +246,19 @@ def _simulate_plane(mr0, seq, kspace: np.ndarray, grid: dict, phantom: PhantomMa
     if noise_std > 0:
         generator = torch.Generator().manual_seed(seed)
         signal = signal + noise_std * torch.complex(torch.randn(signal.shape, generator=generator), torch.randn(signal.shape, generator=generator)) / np.sqrt(2)
-    if grid["cartesian"]:
+    if nufft is not None:
+        kgrid, image = nufft.reconstruct(signal)
+    elif "nz" in grid:
+        kgrid = np.zeros((grid["nz"], ny, nx), np.complex64)
+        kgrid[grid["iz"], grid["iy"], grid["ix"]] = signal.numpy()
+        image = np.fft.fftshift(np.fft.ifftn(np.fft.ifftshift(kgrid), norm="forward"))
+        # Correct constant k offsets (e.g. a half-dwell shift) for the phase view.
+        for axis, (n, fov) in enumerate(zip(image.shape[::-1], grid["fov"])):
+            shift = float(kspace[:, axis].min()) * fov + n // 2
+            phase = np.exp(2j * np.pi * shift * (np.arange(n) - n // 2) / n)
+            image *= phase.reshape((n,) + (1,) * axis)
+        kgrid, image = kgrid[:, ::-1, :], image[:, ::-1, :]
+    elif grid["cartesian"]:
         kgrid = np.zeros((ny, nx), np.complex64)
         kgrid[grid["iy"], grid["ix"]] = signal.numpy()
         kgrid = kgrid[::-1].copy()  # row 0 = +ky
@@ -254,14 +279,24 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
 
     One slice: arrays ``signal`` [adc, samples], ``kspace`` and ``image`` [ny, nx]. A stack of S slices adds a leading
     slice axis to each (in order of increasing position), and the tissue means and peaks cover every slice.
+    A 3D sequence encodes all planes at once, so only the image and k-space have a leading z axis.
     """
     import MRzeroCore as mr0
 
     warnings: list[str] = []
-    try:
-        phantom, applied_slice = cut_phantom(phantom, settings.slab)
-    except SliceError as error:
-        raise SimulationError(str(error)) from error
+    tags, fields = definitions(seq_text)
+    volume = "3d" in tags
+    applied_slice = None
+    if volume:
+        if phantom.PD.shape[2] < 2:
+            raise SimulationError("a 3D sequence needs a volume phantom such as brainweb-3d")
+        if settings.slab != SlicePrescription():
+            warnings.append("3D encoding uses the whole phantom and ignores 2D slice settings")
+    else:
+        try:
+            phantom, applied_slice = cut_phantom(phantom, settings.slab)
+        except SliceError as error:
+            raise SimulationError(str(error)) from error
     if not float(phantom.PD.max()) > 0:
         raise SimulationError(("the slices hold" if phantom.PD.shape[2] > 1 else "the slice holds") +
                               " no tissue (the proton density is 0 everywhere in it); choose another slice or a larger fov"
@@ -295,15 +330,29 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
         found = ", ".join(f"{c} samples x {counts.count(c)}" for c in sorted(set(counts)))
         raise SimulationError(f"ADC readouts have different sample counts ({found}); the MRzero engine needs every readout to have the same number")
     samples = counts[0]
-    grid = _grid(kspace, samples)
+    t = time.perf_counter()
+    nufft = None
+    if "noncartesian" in tags:
+        grid = noncart_grid(kspace, tags, fields, warnings)
+        if "2d" in tags and grid.get("projectZ"):
+            # A paired half-pulse acquisition is modelled at the slice centre (z = 0).
+            for rep in seq:
+                rep.gradm[:, 2] = 0
+        nufft = Nufft(grid, kspace)
+        warnings.append("density-compensated NUFFT reconstruction. Displayed k-space is the FFT of the image. Signal retains the acquired samples.")
+    elif volume:
+        grid = volume_grid(kspace)
+    else:
+        grid = _grid(kspace, samples)
+    timing["recoMs"] = (time.perf_counter() - t) * 1e3
     wrap = _wrap_warning(phantom, grid["fov"])
     if wrap is not None:
         warnings.append(wrap)
-    if not grid["cartesian"]:
+    if not grid["cartesian"] and nufft is None:
         warnings.append("the trajectory is not exactly Cartesian; reconstructed with MRzero's adjoint operator and k-space shown as the FFT of the image")
     nx, ny = grid["nx"], grid["ny"]
 
-    count = phantom.PD.shape[2]
+    count = 1 if volume else phantom.PD.shape[2]
     planes = [phantom] if count == 1 else [plane(phantom, k) for k in range(count)]
     signals, kspaces, images = [], [], []
     sums: dict[str, list[float]] = {}
@@ -317,15 +366,22 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
             kspaces.append(np.zeros((ny, nx), np.complex64))
             images.append(np.zeros((ny, nx), np.complex64))
             continue
-        signal, kgrid, image, res, plane_peak = _simulate_plane(mr0, seq, kspace, grid, one, settings, device, step, timing, seed=k)
+        signal, kgrid, image, res, plane_peak = _simulate_acquisition(mr0, seq, kspace, grid, one, settings, device, step, timing, seed=k, nufft=nufft)
         peak = max(peak, plane_peak)
         signals.append(signal)
         kspaces.append(kgrid)
         images.append(image)
-        for name, (total, voxels) in _tissue_sums(one, image, grid["fov"]).items():
-            acc = sums.setdefault(name, [0.0, 0])
-            acc[0] += total
-            acc[1] += voxels
+        for index, frame in enumerate(image if volume else [image]):
+            z = 0
+            if volume:
+                offset_m = (index - grid["nz"] // 2) * grid["fov"][2] / grid["nz"]
+                z = round(offset_m * one.PD.shape[2] / one.fov[2]) + one.PD.shape[2] // 2
+                if not 0 <= z < one.PD.shape[2]:
+                    continue
+            for name, (total, voxels) in _tissue_sums(one, frame, grid["fov"], z).items():
+                acc = sums.setdefault(name, [0.0, 0])
+                acc[0] += total
+                acc[1] += voxels
     if count > 1 and any(not float(one.PD.max()) > 0 for one in planes):
         empty = [k + 1 for k, one in enumerate(planes) if not float(one.PD.max()) > 0]
         warnings.append(f"slice{'s' if len(empty) > 1 else ''} {', '.join(map(str, empty))} of {count} hold no tissue; their images are 0")
@@ -334,7 +390,7 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     sig = np.stack([s.reshape(-1, samples) for s in signals]).astype(np.complex64)
     kgrid = np.stack(kspaces).astype(np.complex64)
     image = np.stack(images).astype(np.complex64)
-    centre_line = int(np.argmin(np.abs(kspace[::samples, 1])))
+    centre_line = int(np.argmin(np.linalg.norm(kspace[:, :3], axis=1))) // samples
     if count == 1:
         sig, kgrid, image = sig[0], kgrid[0], image[0]
     timing["recoMs"] = timing.get("recoMs", 0.0) + (time.perf_counter() - t) * 1e3
@@ -351,7 +407,8 @@ def simulate(seq_text: str, phantom: PhantomMaps, settings: Settings, device: st
     }
     arrays = {"signal": sig, "kspace": kgrid, "image": image}
     return Result(arrays=arrays, stats=stats, timing=timing,
-                  grid={"nx": nx, "ny": ny, "fov": grid["fov"], "cartesian": grid["cartesian"], "samplesPerAdc": samples, "adcCount": int(sig.shape[-2]),
+                  grid={"nx": nx, "ny": ny, "fov": grid["fov"][:2], "cartesian": grid["cartesian"], "samplesPerAdc": samples, "adcCount": int(sig.shape[-2]),
+                        **({"nz": grid["nz"], "fovZ": grid["fov"][2]} if volume else {}),
                         **({"slices": count} if count > 1 else {})},
                   warnings=warnings, params=None if applied is None else applied.reply(), slice=applied_slice)
 

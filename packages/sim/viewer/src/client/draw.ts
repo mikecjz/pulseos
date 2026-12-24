@@ -307,17 +307,64 @@ export function num(value: number): string {
 }
 
 /**
- * One slice of a stacked complex part (`[S, rows, cols]`, a result of several slices) as a 2D part; a 2D part is returned as it is.
- * @param array - decoded part.
- * @param index - slice index.
- * @returns the slice.
+ * RGBA grey pixels of real values (a float32 plane), linear from `low` (black) to `high` (white); NaN is black.
+ * @param values - one value per pixel, row-major.
+ * @param low - value drawn black.
+ * @param high - value drawn white.
+ * @returns RGBA bytes.
  */
-export function sliceOf(array: PartArray, index: number): PartArray {
-  const shape = array.shape ?? [array.rows, array.cols]
-  if (shape.length < 3) return array
-  const [count, rows, cols] = shape as [number, number, number]
-  const s = Math.min(count - 1, Math.max(0, index))
-  return { rows, cols, shape: [rows, cols], data: array.data.subarray(2 * s * rows * cols, 2 * (s + 1) * rows * cols) }
+export function greyPixels(values: ArrayLike<number>, low: number, high: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(values.length * 4)
+  const span = high > low ? high - low : 1
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]!
+    const g = Number.isNaN(v) ? 0 : Math.round(Math.min(1, Math.max(0, (v - low) / span)) * 255)
+    out[4 * i] = g
+    out[4 * i + 1] = g
+    out[4 * i + 2] = g
+    out[4 * i + 3] = 255
+  }
+  return out
+}
+
+/**
+ * Renderer input, independent of the engine and result kind. Complex planes keep both
+ * components for phase display. Scalar planes carry their own physical display range.
+ */
+export type ImagePlane = PartArray & ({ mode: PixelMode } | { mode: 'scalar'; range: [number, number] })
+
+/** Apply the viewer's normalised window to a complex image or a quantitative map. */
+export function imagePixels(plane: ImagePlane, window: [number, number]): Uint8ClampedArray {
+  if (plane.mode !== 'scalar') return pixels(plane, plane.mode, window)
+  const [low, high] = plane.range
+  return greyPixels(plane.data, low + window[0] * (high - low), low + window[1] * (high - low))
+}
+
+/**
+ * A high percentile of the finite values (a display maximum that ignores a few hot pixels).
+ * @param values - values.
+ * @param fraction - percentile as a fraction, e.g. 0.995.
+ * @returns that value; 1 when there are none above 0.
+ */
+export function percentile(values: ArrayLike<number>, fraction: number): number {
+  const finite = Array.from(values).filter(Number.isFinite).toSorted((a, b) => a - b)
+  if (finite.length === 0) return 1
+  const v = finite[Math.min(finite.length - 1, Math.floor(fraction * finite.length))]!
+  return v > 0 ? v : 1
+}
+
+/**
+ * A zero-copy plane of a row-major part. Leading axes (slice, group, source, etc.)
+ * are flattened in storage order. Only the last two axes are spatial.
+ */
+export function sliceOf(array: PartArray, index: number, complex = true): PartArray {
+  const shape = array.shape
+  if (!shape || shape.length < 3) return array
+  const rows = shape.at(-2)!
+  const cols = shape.at(-1)!
+  const stride = rows * cols * (complex ? 2 : 1)
+  const s = Math.min(array.data.length / stride - 1, Math.max(0, index))
+  return { rows, cols, shape: [rows, cols], data: array.data.subarray(s * stride, (s + 1) * stride) }
 }
 
 /**

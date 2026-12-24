@@ -35,9 +35,6 @@ EXAMPLES = [
     ("write_mprage.py", "pypulseq_mprage", "mprage", "3D MPRAGE", "Magnetisation-prepared rapid gradient echo, 3D. Large: about 6000 blocks."),
 ]
 
-NATIVE = {"name": "gre2d", "title": "2D gradient echo (PulseOS)", "origin": "pulseos",
-          "description": "PulseOS's own spoiled GRE recipe with named roles and parameters (FOV, matrix, TE, TR, flip angle, ...)."}
-
 IMPORT_REWRITES = {
     "import warnings": "from pulseos_seq import warn",
     "from types import SimpleNamespace": "from pulseos_seq import SimpleNamespace",
@@ -103,6 +100,11 @@ def adapt(source: str, script: str, sequence: str, title: str) -> str:
     body = "\n".join(out).rstrip() + "\n"
     while "\n\n\n\n" in body:
         body = body.replace("\n\n\n\n", "\n\n\n")
+    if sequence in ("radial_gre", "ute"):
+        body = body.replace("    return seq", '    seq.set_definition("PulseOSTags", "2D non-cartesian")\n'
+                            '    seq.set_definition("FOV", [fov, fov, slice_thickness])\n    seq.set_definition("Matrix", [Nx, Nx])\n    return seq')
+    elif sequence == "mprage":
+        body = body.replace("    return seq", '    seq.set_definition("PulseOSTags", "3D")\n    return seq')
     header = (
         f"# PulseOS template: {title}.\n"
         f"# Vendored from pypulseq v{PYPULSEQ_VERSION}, examples/scripts/{script}\n"
@@ -128,7 +130,9 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     scripts = Path(argv[1]) / "examples" / "scripts"
-    catalogue = [NATIVE]
+    # Preserve native recipes and their presets when refreshing the vendored examples.
+    existing = json.loads((RECIPES / "templates.json").read_text(encoding="utf-8"))
+    catalogue = [t for t in existing if t["origin"] == "pulseos"]
     for script, name, sequence, title, description in EXAMPLES:
         source = (scripts / script).read_text(encoding="utf-8")
         (RECIPES / f"{name}.py").write_text(adapt(source, script, sequence, title), encoding="utf-8")

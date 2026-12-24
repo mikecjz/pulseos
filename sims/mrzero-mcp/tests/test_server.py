@@ -46,7 +46,7 @@ def test_tools_and_simulate(tmp_path: Path) -> None:
         info = (await session.call_tool("engine_info", {})).structuredContent
         assert info["protocol"] == "pulseos.sim/1" and info["engine"] == "mrzero"
         phantoms = (await session.call_tool("list_phantoms", {})).structuredContent["phantoms"]
-        assert "tubes" in [p["id"] for p in phantoms]
+        assert {"tubes", "contrast-grid"} <= {p["id"] for p in phantoms}
 
         async def on_progress(progress: float, total: float | None, message: str | None) -> None:
             seen.append((progress, total))

@@ -1,5 +1,6 @@
 """Phantoms offered by the server.
 
+- ``contrast-grid``: four equal-density vials crossing two T1 values with two T2 values.
 - ``tubes``: a numeric phantom generated in code: six vials with distinct T1/T2 in air.
 - ``brainweb-axial``: one axial slice of BrainWeb subject 04 at 3 T, prepared once by
   :func:`prepare_brainweb` (needs network) and stored as ``<phantom dir>/brainweb-axial.npz``.
@@ -7,7 +8,7 @@
   slice and stored as ``<phantom dir>/brainweb-3d.npz``. A 2D sequence is simulated on one slice
   of it (:func:`cut_phantom`; by default the axial slice in the middle of the brain).
 
-``tubes`` and ``brainweb-axial`` are 2D (one voxel in z). Maps use SI units: T1/T2/T2' in s, D in 1e-3 mm^2/s, B0 in Hz.
+``contrast-grid``, ``tubes`` and ``brainweb-axial`` are 2D (one voxel in z). Maps use SI units: T1/T2/T2' in s, D in 1e-3 mm^2/s, B0 in Hz.
 """
 from __future__ import annotations
 
@@ -82,21 +83,36 @@ class PhantomMaps:
 
 def tubes() -> PhantomMaps:
     """Six vials with distinct relaxation times, for contrast checks."""
+    return _vials("tubes", "Relaxation tubes",
+                  "Numeric phantom: six vials (fat-, WM-, GM-, CSF-like, long and short T2) at 3 T, 200 mm FOV.", TUBES)
+
+
+def contrast_grid() -> PhantomMaps:
+    """Compare a row at fixed T2 or a column at fixed T1, with identical PD and field maps."""
+    return _vials("contrast-grid", "T1/T2 contrast grid",
+                  "Four equal-density vials. Default T1 left/right 500/1500 ms, T2 top/bottom 50/150 ms.", [
+        ("top-left", -0.045, 0.045, 0.033, 0.5, 0.05, 1.0),
+        ("top-right", 0.045, 0.045, 0.033, 1.5, 0.05, 1.0),
+        ("bottom-left", -0.045, -0.045, 0.033, 0.5, 0.15, 1.0),
+        ("bottom-right", 0.045, -0.045, 0.033, 1.5, 0.15, 1.0),
+    ])
+
+
+def _vials(phantom_id: str, title: str, description: str,
+           vials: list[tuple[str, float, float, float, float, float, float]]) -> PhantomMaps:
     n = TUBES_N
     axis = (np.arange(n) - n / 2 + 0.5) * (TUBES_FOV / n)
     x, y = np.meshgrid(axis, axis, indexing="ij")
     shape = (n, n, 1)
     PD, T1, T2 = (np.zeros(shape, np.float32) for _ in range(3))
     tissues: dict[str, np.ndarray] = {}
-    for name, cx, cy, radius, t1, t2, pd in TUBES:
+    for name, cx, cy, radius, t1, t2, pd in vials:
         mask = ((x - cx) ** 2 + (y - cy) ** 2 <= radius ** 2)[..., None]
         PD[mask], T1[mask], T2[mask] = pd, t1, t2
         tissues[name] = mask.astype(np.float32)
     T1[PD == 0], T2[PD == 0] = 1.0, 0.1
     return PhantomMaps(
-        id="tubes",
-        title="Relaxation tubes",
-        description="Numeric phantom: six vials (fat-, WM-, GM-, CSF-like, long and short T2) at 3 T, 200 mm FOV.",
+        id=phantom_id, title=title, description=description,
         fov=(TUBES_FOV, TUBES_FOV, SLICE_THICKNESS),
         PD=PD, T1=T1, T2=T2,
         T2dash=np.full(shape, 0.1, np.float32) * (PD > 0),
@@ -274,7 +290,7 @@ class PhantomLibrary:
         self._cache: dict[str, PhantomMaps] = {}
 
     def all(self) -> list[PhantomMaps]:
-        found = [self.get("tubes")]
+        found = [self.get("tubes"), self.get("contrast-grid")]
         for phantom_id in ("brainweb-axial", "brainweb-3d"):
             maps = self.get(phantom_id, missing_ok=True)
             if maps is not None:
@@ -284,7 +300,10 @@ class PhantomLibrary:
     def get(self, phantom_id: str, missing_ok: bool = False) -> PhantomMaps | None:
         if phantom_id in self._cache:
             return self._cache[phantom_id]
-        loaders = {"tubes": lambda: tubes(), "brainweb-axial": lambda: brainweb(self.directory), "brainweb-3d": lambda: brainweb_3d(self.directory)}
+        loaders = {
+            "tubes": tubes, "contrast-grid": contrast_grid,
+            "brainweb-axial": lambda: brainweb(self.directory), "brainweb-3d": lambda: brainweb_3d(self.directory),
+        }
         maps = loaders[phantom_id]() if phantom_id in loaders else None
         if maps is None:
             if missing_ok:

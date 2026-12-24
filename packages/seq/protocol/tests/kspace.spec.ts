@@ -3,7 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { computeTrajectory, GAMMA_HZ_PER_T, type SequenceEvent, type SequenceModel } from '../src/index.ts'
+import { computeTrajectory, diffusionWeighting, GAMMA_HZ_PER_T, type SequenceEvent, type SequenceModel } from '../src/index.ts'
+
+const DIFFUSION_B = 50
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url))
 const python = `${repo}python/.venv/bin/python`
@@ -101,4 +103,41 @@ describe.skipIf(!existsSync(python))('agreement with pypulseq calculate_kspace',
     expect(traj.is3d).toBe(true)
     expect(traj.readouts).toHaveLength(16)
   }, 60_000)
+})
+
+const stejskal = (G: number, flat: number, rise: number, Delta: number) => {
+  const g = 2 * Math.PI * G * 1e-3 * GAMMA_HZ_PER_T
+  const delta = flat + rise
+  return g * g * (delta * delta * (Delta - delta / 3) + rise ** 3 / 30 - delta * rise * rise / 6) * 1e-6
+}
+
+const shifted = (t: number, events: SequenceEvent[]) => events.map(e => ({ ...e, id: `${e.id}+${t}`, t0: e.t0 + t }))
+
+describe('diffusionWeighting', () => {
+  // Two gx lobes of amplitude G (mT/m), rise r, flat d, separated by a refocusing pulse: Stejskal-Tanner for trapezoids.
+  const lobe = (t0: number, G: number, flat: number, rise: number): SequenceEvent => ({
+    ...base, id: `t:d${t0}.gx`, role: `d${t0}`, name: 'gx', channel: 'gx', kind: 'trap', t0, duration: flat + 2 * rise,
+    amplitude: G, amplitudeUnit: 'mT/m', rise, flat, fall: rise, area: G * (flat + rise) * K, areaUnit: '1/m',
+  })
+  const se = (G: number) => syntheticModel([
+    rf(0, 'excitation'), lobe(2e-3, G, 10e-3, 0.5e-3), rf(16e-3, 'refocusing'), lobe(20e-3, G, 10e-3, 0.5e-3), adc(35e-3, 4, 1e-5),
+  ])
+  it('matches Stejskal-Tanner for a spin echo with trapezoid lobes', () => {
+    const found = diffusionWeighting(se(40))
+    expect(found.excitations).toBe(1)
+    expect(found.bMax).toBeCloseTo(stejskal(40, 10e-3, 0.5e-3, 18e-3), 0)
+    expect(found.bMax).toBeGreaterThan(DIFFUSION_B)
+  })
+
+  it('finds no diffusion without lobes, nor without a readout after the excitation', () => {
+    expect(diffusionWeighting(se(0)).bMax).toBeLessThan(1)
+    const noAdc = syntheticModel([rf(0, 'excitation'), lobe(2e-3, 40, 10e-3, 0.5e-3), rf(16e-3, 'refocusing'), lobe(20e-3, 40, 10e-3, 0.5e-3)])
+    expect(diffusionWeighting(noAdc)).toEqual({ bMax: 0, excitations: 0 })
+  })
+
+  it('stops at the first excitation above the threshold', () => {
+    const two = syntheticModel([...se(40).events, ...shifted(0.1, se(40).events)])
+    expect(diffusionWeighting(two).excitations).toBe(2)
+    expect(diffusionWeighting(two, DIFFUSION_B).excitations).toBe(1)
+  })
 })

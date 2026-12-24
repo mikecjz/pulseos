@@ -1,6 +1,6 @@
 # @pulseos/sim-viewer
 
-The Simulation page: host routes, plus a right-sidebar page in the DSH Web client that shows the session's simulated image, k-space and ADC signal, or the Z-spectrum and MTRasym of a spectral run.
+The Simulation page: host routes, plus a right-sidebar page in the DSH Web client that shows the session's simulated image, k-space and ADC signal, the Z-spectrum and MTRasym of a spectral run, or the images and quantitative maps of a diffusion run.
 
 ## Host routes
 
@@ -8,9 +8,9 @@ All routes go through the authenticated DSH connection.
 
 | Route | |
 |---|---|
-| `GET /api/pulseos.sim.state?sessionId=` | Runs, last failure, jobs with progress, engines with status and phantoms, defaults (including the default parameter set per phantom), revisions, and every parameter set (reread from disk; the page filters by phantom) |
-| `GET /api/pulseos.sim.result?key=&part=image\|kspace\|signal\|spectrum\|tissues\|maps\|scout\|meta` | A stored array (complex64 bytes, or float32 for `spectrum`, `tissues`, `maps` and `scout`, with the shape in `x-pulseos-shape`) or the result metadata. Immutable and cacheable. |
-| `POST /api/pulseos.sim.run?sessionId=&rev=&engine=&phantom=&params=&slice=&orientation=&fov=&offset=&slices=&spacing=` | Queue a simulation; replies `202 {id}` at once. `slice` (mm), `orientation` (`axial`, `coronal`, `sagittal`), `fov` (mm, > 0: `u` or `u,v`), `offset` (`u,v` mm), `slices` (1 to 64) and `spacing` (mm) become the run's `settings`; omitted or empty means the engine's default. Returns 400 naming a bad slice value (nothing is queued) and 409 when there is no sequence or no such revision or engine. |
+| `GET /api/pulseos.sim.state?sessionId=&rev=` | Runs, last failure, jobs with progress, engines with status and phantoms, defaults (including the default parameter set per phantom), revisions, and every parameter set (reread from disk; the page filters by phantom) |
+| `GET /api/pulseos.sim.result?key=&part=image\|kspace\|signal\|spectrum\|tissues\|maps\|scout\|dwi\|sources\|trace\|infov\|truth\|adc\|rois\|meta` | A stored array (complex64 bytes, or float32 for `spectrum`, `tissues`, `maps`, `scout`, `trace`, `infov`, `truth`, `adc` and `rois`, with the shape in `x-pulseos-shape`) or the result metadata. Immutable and cacheable. |
+| `POST /api/pulseos.sim.run?sessionId=&rev=&engine=&phantom=&params=&slice=&orientation=&fov=&offset=&slices=&spacing=&bValues=&settingsFrom=` | Queue a simulation; replies `202 {id}` at once. `slice` (mm), `orientation` (`axial`, `coronal`, `sagittal`), `fov` (mm, > 0: `u` or `u,v`), `offset` (`u,v` mm), `slices` (1 to 64) and `spacing` (mm) become the run's `settings`; omitted or empty means the engine's default. Returns 400 naming a bad slice value (nothing is queued) and 409 when there is no sequence or no such revision or engine. |
 | `GET /api/pulseos.sim.scout?engine=&phantom=` | The scout of a 3D phantom: `{engine, phantom, dims, fov, resultKey, centres}`; read its `scout` part from the result route. Starts the engine if needed. 404 for a one-slice phantom or an engine without `phantom_scout`. |
 | `POST /api/pulseos.sim.cancel?sessionId=&id=` | Cancel a job, or every job of the session. |
 | `POST /api/pulseos.sim.connect?engine=` | Start an engine and list its phantoms (Retry for an unavailable engine). |
@@ -84,6 +84,23 @@ Below the plot a table lists the minimum and the `APT`, `NOE` and `MT` points. T
 **Params picker.** Lists the sets made for the chosen phantom first, then the single-entry sets. Sets whose upstream YAML is not downloaded yet stay selectable; their title says the first simulation downloads them. Changing the phantom (or engine) resets the pick to that phantom's default. The result footer shows the set, and the run label does when it is not the phantom's default. Under an engine that simulates the water pool only (`exchange: false`, the default; `bmc` is `true`), sets with MT or CEST pools (`exchangePools > 0`) are left out. A toggle next to the picker, `MT/CEST sets (N)`, lists them in a group that says the engine uses their water pool only; the chosen set is always listed. A chosen set with pools gets a muted note beside the picker (`water pool only · 1 MT/CEST pool ignored`), and Simulate stays enabled. The footer of a run says how many pools the engine ignored (`RunParams.ignoredPools`). Under an exchange engine nothing is hidden and no note shows.
 
 **Phantom picker.** An engine lists its phantoms only once it has started. Until then the picker offers the engine's default phantom and the phantoms already used.
+
+### Diffusion runs
+
+The state route exposes `route` for the selected revision with engine, contrast and geometry flags. The automatic engine follows [Pulseq tags and sequence metadata](../../../README.md#choose-the-simulation-automatically). A volume hides slice planning. The image tab displays linked orthogonal planes, k-space browses kz and signal shows the full acquisition.
+
+For **DWI (auto)**, the sequence defines the axial slices and acquisition FOV. Enter a position in mm to use the nearest slice. After a run the input suggests the sequence's positions. The footer gives the actual position, timing and k-space error.
+
+Enter comma-separated b-values in s/mm² or leave the field blank for the lowest and highest on CPU and all on GPU. **Simulate all b-values** uses `settingsFrom` to retain that run's slice, RF convention, B0 and other settings. A one-b run has no ADC map.
+
+| View | Content |
+|---|---|
+| Trace | Total, in-FOV only or truth at the selected b, windowed relative to truth |
+| ADC | Total, in-FOV only or truth in 10⁻³ mm²/s |
+| b / direction | Acquired complex image or a single source, as magnitude or phase |
+| Alias ×10 | Ten times the absolute difference between total and in-FOV trace |
+
+The viewer reads the same result route for every kind. `ImageCanvas` takes an `ImagePlane` and a physical aspect ratio. Complex planes retain interleaved real and imaginary values. Scalar planes specify a display range. `sliceOf` selects a plane from the last two axes without copying the stack. In DWI the leading axes select contrasts or sources, never spatial slices. Keep these selections in `DwiBody` when changing the renderer. Right-drag adjusts the window, Ctrl/⌘ + scroll zooms and Shift-drag pans.
 
 ## Model Experience
 

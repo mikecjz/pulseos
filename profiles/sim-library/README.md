@@ -12,7 +12,7 @@ sets/<set-id>.json       parameter sets
 
 One entry is one pulseq-cest YAML file for one tissue or voxel: `water_pool {f, t1, t2}`, optional `mt_pool` and `cest_pool`, `b0`, `gamma`, `b0_inhom`, `rel_b1`, `scale`. The upstream [file format](https://github.com/kherz/pulseq-cest-library/tree/a25c1dec8c51a9bd16127237785b1f725f9ab3e0/sim-library) is unchanged.
 
-Every engine reads the fields it supports. For the entries written by PulseOS (`brainweb-3t-*`, `tubes-3t-*`) these conventions hold, and the MRzero engine relies on them:
+Every engine reads the fields it supports. For the entries written by PulseOS (`brainweb-3t-*`, `tubes-3t-*`, `contrast-grid-*`) these conventions hold, and the MRzero engine relies on them:
 
 - `water_pool.f` is the **proton density relative to water**. MRzero reads PD from it. `water_pool.t1` and `water_pool.t2` are T1 and T2 in seconds.
 - `b0_inhom` (ppm) shifts the phantom's B0 map and `rel_b1` scales its B1 map. They are `0.0` and `1` when the entry means "use the phantom's maps as they are".
@@ -43,6 +43,8 @@ Unknown fields are rejected. The loader checks every sidecar and set when the li
 `tissues` maps a tissue name to an entry ID. The key `*` covers every tissue not named. `phantoms` lists the phantoms the set is meant for; empty means any. Every entry is also an implicit set with the entry's own ID, `{ "*": <id> }` and no phantoms, so any entry can be picked alone.
 
 Shipped sets: `brainweb-3t` (phantoms `brainweb-axial` and `brainweb-3d`: gm, wm, csf, vessels, fat), `tubes-3t` (phantom `tubes`: the six vials) and `brainweb-cest-3t` (phantom `brainweb-3d`, for the bmc engine: the Wang_3T gm, wm and csf entries with their CEST and MT pools, and the water-only `brainweb-3t` entries for vessels and fat; needs `pnpm run sim-library:sync`). Their numbers are the ones MRzero hard-coded before, so results do not change.
+
+The `contrast-grid` set supplies four synthetic, equal-density water pools for the MRzero phantom of the same name. T1 varies by column (0.5 and 1.5 s) and T2 by row (0.05 and 0.15 s). Selecting a single entry makes all four vials use the same pool.
 
 ### Upstream entries and the license rule
 

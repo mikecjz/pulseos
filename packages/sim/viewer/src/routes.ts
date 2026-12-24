@@ -1,13 +1,13 @@
 /** HTTP paths served by the simulation panel's host face. */
 import type { ParamSetInfo } from '@pulseos/sim-library'
-import type { EngineState, SimFailedRecord, SimJob, SimRunRecord, SliceOrientation } from '@pulseos/sim-protocol'
+import type { EngineState, SimFailedRecord, SimJob, SimRunRecord, SimulationRoute, SliceOrientation } from '@pulseos/sim-protocol'
 
-/** `GET ?sessionId=`: runs, jobs, engines, revisions and parameter sets. */
+/** `GET ?sessionId=&rev=`: runs, jobs, engines, revisions and parameter sets. */
 export const SIM_STATE_PATH = '/api/pulseos.sim.state'
-/** `GET ?key=&part=image|kspace|signal|spectrum|tissues|maps|scout|meta`: a stored array or the result metadata. */
+/** `GET ?key=&part=image|kspace|signal|spectrum|tissues|maps|scout|dwi|sources|trace|infov|truth|adc|rois|meta`: a stored array or the result metadata. */
 export const SIM_RESULT_PATH = '/api/pulseos.sim.result'
 /**
- * `POST ?sessionId=&rev=&engine=&phantom=&params=&slice=&orientation=&fov=&offset=&slices=&spacing=`: queue a simulation; replies `{ id }` at once.
+ * `POST ?sessionId=&rev=&engine=&phantom=&params=&slice=&orientation=&fov=&offset=&slices=&spacing=&bValues=&settingsFrom=`: queue a simulation; replies `{ id }` at once.
  * `slice` (mm from the phantom centre along the slice normal, the centre of the stack), `orientation` (`axial`, `coronal` or `sagittal`),
  * `fov` (mm, > 0; `u` or `u,v`), `offset` (`u,v` mm), `slices` (1 to 64) and `spacing` (mm) become the run's settings for a 2D
  * sequence on a 3D phantom; omitted or empty means the engine's default. A bad value is a 400 naming it; nothing is queued.
@@ -39,6 +39,8 @@ export const SHAPE_HEADER = 'x-pulseos-shape'
 
 /** Response of {@link SIM_STATE_PATH}. */
 export interface SimPanelState {
+  /** Automatic selection for the requested revision (latest if omitted). */
+  route?: SimulationRoute & { rev: number }
   runs: SimRunRecord[]
   lastFailure: (SimFailedRecord & { afterRuns: number }) | null
   jobs: SimJob[]

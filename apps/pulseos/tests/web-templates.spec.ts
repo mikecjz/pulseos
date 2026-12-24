@@ -96,9 +96,9 @@ describe.skipIf(executablePath === undefined)('sequence viewer templates and rea
     await viewer().waitFor({ timeout: 30_000 })
     const gallery = viewer().getByRole('list', { name: 'Templates' })
     await viewer().getByRole('heading', { name: 'Start from template' }).waitFor({ timeout: 15_000 })
-    await expect.poll(() => gallery.locator('[data-template]').count(), { timeout: 15_000 }).toBe(10)
+    await expect.poll(() => gallery.locator('[data-template]').count(), { timeout: 15_000 }).toBe(14)
     await gallery.getByRole('button', { name: /2D turbo spin echo/ }).waitFor()
-    expect(await gallery.locator('[data-template] svg').count()).toBe(10) // every template has a waveform thumbnail
+    expect(await gallery.locator('[data-template] svg').count()).toBe(14) // every template has a waveform thumbnail
     await shot('picker-grid')
     if (shots) { await page.emulateMedia({ colorScheme: 'dark' }); await shot('picker-grid-dark'); await page.emulateMedia({ colorScheme: 'light' }) }
 
@@ -168,5 +168,14 @@ describe.skipIf(executablePath === undefined)('sequence viewer templates and rea
     await viewer().getByText(/Could not read broken\.seq/).waitFor({ timeout: 60_000 })
     await viewer().getByText('seq gre2d').waitFor()
     expect(await viewer().getByText('Read-only render of').count()).toBe(0)
+  }, 90_000)
+
+  it('builds the inversion recovery preset with the shared spin-echo recipe', async () => {
+    await viewer().getByRole('button', { name: /New…/ }).click()
+    await viewer().locator('[data-template="se2d_ir"]').click()
+    const dialog = viewer().getByRole('dialog', { name: 'Preview: Inversion recovery spin echo' })
+    await dialog.getByRole('button', { name: 'Use this template' }).click()
+    await viewer().getByText('seq se2d').waitFor({ timeout: 60_000 })
+    await viewer().getByRole('button', { name: 'se2d:inversion', exact: true }).waitFor({ state: 'attached' })
   }, 90_000)
 })

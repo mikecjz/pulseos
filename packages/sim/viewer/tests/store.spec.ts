@@ -1,6 +1,6 @@
 /** The request the panel sends: the run route's query for the picks, and for a retry of a recorded run. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NO_SLICE, picksOf, prescriptionOf, SimStore, slicePicks } from '../src/client/store.ts'
+import { NO_SLICE, picksOf, prescriptionOf, selectedEngine, SimStore, slicePicks } from '../src/client/store.ts'
 
 let posted: URL[]
 
@@ -18,6 +18,26 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('simulate', () => {
+  it('follows CEST, DWI and normal revisions, clearing manual overrides and stale slices', async () => {
+    const store = new SimStore('s1')
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    for (const [index, engine] of ['bmc', 'mrzero-dwi', 'mrzero'].entries()) {
+      const rev = index + 1
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        jobs: [], engines: [], runs: [], revisions: [{ rev }], defaults: { engine: 'mrzero' },
+        route: { rev, engine, volume: rev === 3 },
+      })))
+      await store.refresh()
+      expect(selectedEngine(store.getSnapshot())).toBe(engine)
+      expect(store.getSnapshot().pick.phantom).toBeNull()
+      if (rev === 1) store.setPick({ engine: 'mrzero', phantom: 'tubes', slice: 3 })
+    }
+    store.setPick({ slice: 2, slices: 3 })
+    await store.simulate()
+    expect(Object.fromEntries(posted[0]!.searchParams)).toEqual({ sessionId: 's1' })
+    store.dispose()
+  })
+
   it('reads the queued job even when an older poll is still in flight after the POST', async () => {
     const store = new SimStore('s1')
     const stale = Promise.withResolvers<Response>()

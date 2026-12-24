@@ -243,3 +243,21 @@ describe('slice picks', () => {
     expect(isVolume(undefined)).toBe(false)
   })
 })
+
+describe('DWI planes', () => {
+  it('cuts a plane out of a stacked float or complex part, and maps it to grey', async () => {
+    const { greyPixels, percentile, imagePixels, sliceOf } = await import('../src/client/draw.ts')
+    const real: PartArray = { rows: 2, cols: 2, shape: [2, 1, 2], data: Float32Array.from([1, 2, 3, 4]) }
+    expect(Array.from(sliceOf(real, 1, false).data)).toEqual([3, 4])
+    const complex: PartArray = { rows: 2, cols: 3, shape: [2, 3, 1, 1], data: Float32Array.from([3, 4, 0, 0, 0, 0, 0, 0, 6, 8, 0, 0]) }
+    const source = sliceOf(complex, 4)
+    expect(Array.from(source.data)).toEqual([6, 8])
+    expect(source.shape).toEqual([1, 1])
+    expect(imagePixels({ ...source, mode: 'phase' }, [0, 1])).toEqual(pixels(source, 'phase'))
+    expect(imagePixels({ ...sliceOf(real, 1, false), mode: 'scalar', range: [0, 4] }, [0.5, 1])).toEqual(greyPixels([3, 4], 2, 4))
+    const px = greyPixels([0, 0.5, 1, Number.NaN, 2], 0, 1)
+    expect(Array.from(px.filter((_, i) => i % 4 === 0))).toEqual([0, 128, 255, 0, 255])
+    expect(percentile([1, 2, 3, 4, Number.NaN], 0.5)).toBe(3)
+    expect(percentile([0, 0], 0.9)).toBe(1)
+  })
+})

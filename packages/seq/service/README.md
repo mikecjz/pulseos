@@ -27,7 +27,7 @@ Every session starts with one sequence, `main`. Creating a sequence makes it act
 | `seqPath(revision)` | Path of the revision's `.seq` file. |
 | `profileId(session)` | Scanner profile the session (all its sequences)'s next build uses: its selection, or the configured default. |
 | `selectProfile(session, id, author)` | Record the session's scanner profile and rebuild the active sequence's current revision against it; other sequences pick it up on their next build (kind `profile`). Before the first build only the selection is recorded. |
-| `templates()` | The template catalogue (`templates.json` in `recipeDirectory`): `gre2d` and pypulseq's example sequences. Build one with `build(session, { bundled: name })`. |
+| `templates()` | The template catalogue (`templates.json` in `recipeDirectory`): `gre2d`, the `se2d` presets and pypulseq's example sequences. A template may specify a shared `recipe` and starting `params`. Explicit parameters take priority. Build one with `build(session, { bundled: name })`. |
 | `readSeq(bytes, fileName, signal?)` | Render a `.seq` file as a model in the same confined runner. Nothing is recorded in a session. |
 
 ### Session records

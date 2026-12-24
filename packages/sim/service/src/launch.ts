@@ -44,6 +44,10 @@ export interface EngineConfig {
   defaultPhantom: string | null
   /** The engine simulates MT and CEST exchange pools. False: it simulates the water pool only and ignores them. */
   exchange: boolean
+  /** Extra arguments of the engine's server (`docker`: after the image; managed `local`: after `serve`), e.g. `--engine mrzero-dwi`. */
+  serverArgs: string[]
+  /** The engine takes tissue parameters (`params`); false: requests run without a parameter set. */
+  params: boolean
 }
 
 /** An engine configuration with every automatic choice made. */
@@ -72,7 +76,7 @@ const PROBE_TIMEOUT_MS = 5000
 export const ENGINE_DEFAULTS: EngineConfig = {
   launcher: 'auto', image: 'pulseos/mrzero-mcp:dev', gpu: 'auto', command: null,
   project: join(REPO, 'sims/mrzero-mcp'), script: 'mrzero-mcp',
-  device: 'auto', env: {}, memory: '16g', fakeDelayMs: 2, defaultPhantom: null, exchange: false,
+  device: 'auto', env: {}, memory: '16g', fakeDelayMs: 2, defaultPhantom: null, exchange: false, serverArgs: [], params: true,
 }
 
 /** What the other engines that ship in `sims/` change, by engine ID. */
@@ -81,6 +85,8 @@ export const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
     image: 'pulseos/bmc-mcp:dev', gpu: null, memory: '2g', defaultPhantom: 'brainweb-3d', exchange: true,
     project: join(REPO, 'sims/bmc-mcp'), script: 'bmc-mcp',
   },
+  /** Spin-echo DWI: the mrzero-mcp package and image, serving its DWI path; it takes no tissue parameter set. */
+  'mrzero-dwi': { serverArgs: ['--engine', 'mrzero-dwi'], defaultPhantom: 'pelvis_hands', params: false },
 }
 
 /**
@@ -90,7 +96,8 @@ export const ENGINE_PRESETS: Record<string, Partial<EngineConfig>> = {
  * @returns the configuration the launcher uses.
  */
 export function resolveEngine(id: string, configured: Partial<EngineConfig>): EngineConfig {
-  const set = Object.fromEntries(Object.entries(configured).filter(([, value]) => value !== undefined))
+  // The config schema fills an array field it was not given with []; an empty serverArgs keeps the preset's.
+  const set = Object.fromEntries(Object.entries(configured).filter(([key, value]) => value !== undefined && !(key === 'serverArgs' && Array.isArray(value) && value.length === 0)))
   return { ...ENGINE_DEFAULTS, ...ENGINE_PRESETS[id], ...set }
 }
 
@@ -188,16 +195,17 @@ export function launchSpec(engine: ConcreteEngine, resultDir: string, user: { ui
         '--env', `MRZERO_DEVICE=${engine.gpu === null ? 'cpu' : 'cuda'}`,
         ...(engine.gpu === null ? [] : ['--gpus', `device=${engine.gpu}`]),
         engine.image,
+        ...engine.serverArgs,
       ]
       return { command: 'docker', args, env: { ...base, ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}), ...(process.env.HOME ? { HOME: process.env.HOME } : {}) } }
     }
     case 'local': {
       const managed = managedLayout(engine)
-      const [command, ...args] = engine.command ?? (managed === null ? [] : [managed.bin, 'serve', '--phantoms', managed.phantomDir])
+      const [command, ...args] = engine.command ?? (managed === null ? [] : [managed.bin, 'serve', '--phantoms', managed.phantomDir, ...engine.serverArgs])
       if (command === undefined) throw new Error('the local launcher needs a command or a uv project')
       return { command, args: [...args, '--out', resultDir, '--device', engine.device], env: { ...base, ...(process.env.HOME ? { HOME: process.env.HOME } : {}), ...engine.env } }
     }
     case 'fake':
-      return { command: process.execPath, args: [FAKE_ENGINE, '--out', resultDir, '--delay-ms', String(engine.fakeDelayMs)], env: base }
+      return { command: process.execPath, args: [FAKE_ENGINE, '--out', resultDir, '--delay-ms', String(engine.fakeDelayMs), ...engine.serverArgs], env: base }
   }
 }

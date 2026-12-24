@@ -180,6 +180,7 @@ def main(plot: bool = False, write_seq: bool = False, seq_filename: str = 'mprag
             seq.add_block(adc, gro1, pp.scale_grad(grad=gpe1, scale=pe1_steps[i]), gpe2je)
         seq.add_block(gro_Sp, pp.make_delay(TR_out_delay), label_reset_par, label_inc_lin)
 
+    seq.set_definition("PulseOSTags", "3D")
     return seq
 
 

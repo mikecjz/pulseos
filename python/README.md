@@ -26,7 +26,9 @@ def build(b, p):                                     # b: SeqBuilder, p: resolve
 
 ## Templates and adopted sequences
 
-`pulseos_seq/recipes/templates.json` lists the templates the viewer offers: `gre2d` first, then `pypulseq_*` recipes vendored from pypulseq's example scripts (`write_gre.py`, `write_epi.py`, `write_tse.py`, `write_mprage.py`, ...; MIT, see `recipes/LICENSE-pypulseq`). `python/tools/vendor_pypulseq_examples.py <pypulseq checkout>` regenerates them: it keeps the example's `main()`, removes plotting, the test report and `.seq` writing, swaps standard-library imports that recipes may not use for their `pulseos_seq` re-exports (`copy`, `SimpleNamespace`, `warn`), and appends `SEQUENCE`, an empty `PARAMS` and `build(b, p): b.adopt(main())`.
+`pulseos_seq/recipes/templates.json` lists the templates the viewer offers: `gre2d`, the [spin-echo presets](../README.md#compare-t1-and-t2-contrast), then `pypulseq_*` recipes vendored from pypulseq's example scripts (`write_gre.py`, `write_epi.py`, `write_tse.py`, `write_mprage.py`, ...; MIT, see `recipes/LICENSE-pypulseq`). `python/tools/vendor_pypulseq_examples.py <pypulseq checkout>` regenerates them: it keeps the example's `main()`, removes plotting, the test report and `.seq` writing, swaps standard-library imports that recipes may not use for their `pulseos_seq` re-exports (`copy`, `SimpleNamespace`, `warn`), and appends `SEQUENCE`, an empty `PARAMS` and `build(b, p): b.adopt(main())`.
+
+For a preset, the service passes `recipe` (default `name`) and `params` from the catalogue to the runner. To reproduce `se2d_mixed` directly, use `{"recipe":{"bundled":"se2d"},"params":{"TR":1,"TE":0.06}}`. Explicit build parameters override preset values. The recipe uses a slice-selective 90° excitation, a non-selective 180° refocusing pulse at TE/2 and, for positive TI, a non-selective inversion before every excitation. Times are in seconds. The square matrix `N` must be even.
 
 `b.adopt(seq)` takes a complete pypulseq `Sequence` built elsewhere and records its blocks with roles derived from their contents (`pulseos_seq.adopt`):
 

@@ -8,7 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@pulseos/seq-service'
-import { parseSliceSettings, SIM_PARTS, SLICE_SETTING_KEYS, type SimPart } from '@pulseos/sim-protocol'
+import { DWI_ENGINE, parseBValues, parseSliceSettings, SIM_PARTS, SLICE_SETTING_KEYS, type SimPart } from '@pulseos/sim-protocol'
 import { ResultUnavailableError, SimRequestError } from '@pulseos/sim-service'
 import { SHAPE_HEADER, SIM_CANCEL_PATH, SIM_CONNECT_PATH, SIM_RESULT_PATH, SIM_RUN_PATH, SIM_SCOUT_PATH, SIM_STATE_PATH, type ScoutResponse, type SimPanelState } from './routes.ts'
 
@@ -62,9 +62,13 @@ export function apply(ctx: Context): void {
     const session = sessionOf(url)
     if (session instanceof Response) return session
     const state = sim.state(session)
+    const revisions = ctx.pulseSeq.state(session).revisions
+    const selected = url.searchParams.get('rev')
+    const target = selected ? revisions.find(r => r.rev === Number(selected)) : revisions.at(-1)
     const body: SimPanelState = {
+      ...(target ? { route: { rev: target.rev, ...await sim.simulationRoute(target) } } : {}),
       runs: state.runs, lastFailure: state.lastFailure, jobs: sim.jobsOf(session), engines: sim.engines(), defaults: sim.defaults, paramSets: await sim.paramSets(),
-      revisions: ctx.pulseSeq.state(session).revisions.map(r => ({ rev: r.rev, seq: r.seq, cause: r.cause })),
+      revisions: revisions.map(r => ({ rev: r.rev, seq: r.seq, cause: r.cause })),
     }
     return json(body)
   })
@@ -87,7 +91,16 @@ export function apply(ctx: Context): void {
     const rev = url.searchParams.get('rev')
     let settings
     try {
-      settings = parseSliceSettings(Object.fromEntries(SLICE_SETTING_KEYS.map(key => [key, url.searchParams.get(key)])))
+      // Reuse recorded settings (including model-only RF and B0 options) on DWI retries.
+      const from = url.searchParams.get('settingsFrom')
+      if (from) {
+        const { runs, lastFailure } = sim.state(session)
+        const record = lastFailure?.id === from ? lastFailure : runs.find(r => r.id === from)
+        if (record?.engine !== DWI_ENGINE || record.engine !== url.searchParams.get('engine')) return problem(400, 'Unknown simulation settings for this engine')
+        settings = record.settings
+      }
+      const bValues = parseBValues(url.searchParams.get('bValues'))
+      settings = { ...settings, ...parseSliceSettings(Object.fromEntries(SLICE_SETTING_KEYS.map(key => [key, url.searchParams.get(key)]))), ...(bValues === undefined ? {} : { bValues }) }
     } catch (error) {
       return problem(400, (error as Error).message)
     }

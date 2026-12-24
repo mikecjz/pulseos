@@ -173,3 +173,11 @@ def test_the_scout_of_the_brain_marks_tissue_and_names_the_default_centres(tmp_p
     volume = part(tmp_path / "out" / key("scout"), "scout", [6, 6, 8])
     assert volume.max() == 1 and volume.min() >= 0
     assert voxel.isError and "no volume to plan on" in voxel.content[0].text
+
+
+def test_tagged_cest_volume_uses_every_plane_without_a_kz_readout(tmp_path: Path, sequences: dict[str, str]) -> None:
+    seq = sequences["cest"].replace("[DEFINITIONS]", "[DEFINITIONS]\nPulseOSTags CEST 3D")
+    result, _ = run(tmp_path, seq, None)
+    assert not result.isError, result.content
+    assert result.structuredContent.get("slice") is None
+    assert result.structuredContent["parts"]["maps"]["shape"] == [5, 6, 6, 8]

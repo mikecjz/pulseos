@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 import warnings as py_warnings
@@ -307,7 +308,8 @@ def simulate_tissues(seq_text: str, entries: dict[str, str], fractions: dict[str
     """
     t = time.perf_counter()
     seq = _sequence(seq_text)
-    three_d = is_3d(seq)
+    tags = " ".join(str(v) for k, v in seq.definitions.items() if k.lower() in {"pulseostags", "tags", "dimension"})
+    three_d = "3d" in re.split(r"[\s,;]+", tags.lower()) or is_3d(seq)
     parse_ms = (time.perf_counter() - t) * 1e3
     names = sorted(fractions)
     maps_xyz = [fractions[n] for n in names]

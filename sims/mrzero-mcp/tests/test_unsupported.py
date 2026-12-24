@@ -52,7 +52,7 @@ def test_adc_events_with_different_sample_counts() -> None:
 
 def test_three_dimensional_encoding() -> None:
     message = fail((DATA / "gre3d.seq").read_text())
-    assert message == "the ADC trajectory covers 3 kz planes; the MRzero engine reconstructs single-slice 2D Cartesian sequences only"
+    assert "covers 3 kz planes" in message and "PulseOSTags" in message
 
 
 def test_radial_trajectory() -> None:

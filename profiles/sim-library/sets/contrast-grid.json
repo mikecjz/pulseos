@@ -1,0 +1,14 @@
+{
+  "id": "contrast-grid",
+  "title": "T1 500/1500 ms × T2 50/150 ms",
+  "description": "Fixed PD. Compare left to right for T1 and top to bottom for T2.",
+  "phantoms": [
+    "contrast-grid"
+  ],
+  "tissues": {
+    "top-left": "contrast-grid-top-left",
+    "top-right": "contrast-grid-top-right",
+    "bottom-left": "contrast-grid-bottom-left",
+    "bottom-right": "contrast-grid-bottom-right"
+  }
+}

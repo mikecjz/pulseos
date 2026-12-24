@@ -92,4 +92,11 @@ span.chg.dot, .dot.chg { background: var(--chg); }
 .paneZoom button { min-width: 20px; height: 20px; }
 .paneZoom button:disabled { opacity: .45; cursor: default; }
 .orthoTitle .muted { overflow: hidden; text-overflow: ellipsis; }
-.resetWindow { position: absolute; right: 8px; bottom: 8px; padding: 4px 8px; border-radius: var(--r); border: 1px solid var(--line2); background: var(--panel); cursor: pointer; }
+.resetWindow, .fitImage { position: absolute; bottom: 8px; padding: 4px 8px; border-radius: var(--r); border: 1px solid var(--line2); background: var(--panel); cursor: pointer; }
+
+.metrics { overflow: auto; max-height: 25%; }
+.metrics table { white-space: nowrap; }
+.metrics thead { position: sticky; top: 0; background: var(--panel); }
+
+.resetWindow { right: 8px; }
+.fitImage { left: 8px; }

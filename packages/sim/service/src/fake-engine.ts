@@ -11,7 +11,7 @@
  *
  * Phantom `brain-cest` is the 3D stand-in for the bmc engine's head (12 x 12 x 4 voxels, 200 x 200 x 80 mm). Like
  * bmc it takes the slice settings (`slice`, `orientation`, `fov`, `offset`, `slices`, `spacing`; checked by
- * `parseSliceSettings`) and rejects any other setting. A sequence whose `Name` definition contains `3d` (as `gre3d`
+ * `parseSliceSettings`) and rejects any other setting. A 3D-tagged sequence or one whose `Name` contains `3d` (as `gre3d`
  * does) is treated as 3D and gets the whole volume, `maps` as `[T, nz, ny, nx]` and no `slice` in the reply (plus a
  * warning when slice settings were sent). Every other sequence is 2D and gets one slab per slice: the voxel slab
  * holding each position (the stack is centred on `slice`, default 0 mm, the phantom centre) along the normal of
@@ -20,22 +20,29 @@
  * The reported spectrum is the gm/wm mean over the voxels that were simulated. Its `phantom_scout` stores the
  * tissue index + 1 of each voxel, scaled to a peak of 1, with every default centre at 0 mm.
  *
- * Run: `node fake-engine.ts --out <dir> [--delay-ms N]`. Test hooks: phantom `broken` fails with
+ * With `--engine mrzero-dwi` it stands in for the DWI engine: phantoms `pelvis_hands` and `broken`, and a `dwi` result of
+ * b 0 and 800 (three directions) on a 16 x 16 grid; a `.seq` without `[ADC]` or whose `Name` contains `gre` is rejected
+ * as not spin echo. Settings `bValues` (a subset of 0 and 800) and `sliceIndex` are honoured; it takes no parameter set.
+ *
+ * Run: `node fake-engine.ts --out <dir> [--delay-ms N] [--engine mrzero-dwi]`. Test hooks: phantom `broken` fails with
  * an engine error; a `.seq` text without `[ADC]` fails as invalid input.
  * @module @pulseos/sim-service/fake-engine
  */
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { McpServer, type CallToolResult } from '@modelcontextprotocol/server'
+import { McpServer, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
+import { sequenceTags } from './routing.ts'
 import { fovPair, parseSliceSettings, slabCrop, slabIndex, SLICE_ORIENTATIONS, SLICE_SETTING_KEYS, type AppliedSlice } from '@pulseos/sim-protocol'
 
-const { values } = parseArgs({ options: { out: { type: 'string' }, 'delay-ms': { type: 'string', default: '2' } } })
+const { values } = parseArgs({ options: { out: { type: 'string' }, 'delay-ms': { type: 'string', default: '2' }, engine: { type: 'string', default: 'fake' } } })
 if (values.out === undefined) throw new Error('fake-engine: --out is required')
 const OUT = values.out
 const DELAY_MS = Number(values['delay-ms'])
+/** `--engine mrzero-dwi` serves a stand-in of the DWI engine instead (see {@link fakeDwi}). */
+const DWI = values.engine === 'mrzero-dwi'
 
 const VIALS = [
   { x: -0.25, y: -0.22, t1: 0.4 }, { x: 0, y: -0.22, t1: 0.8 }, { x: 0.25, y: -0.22, t1: 1.6 },
@@ -58,8 +65,8 @@ interface BrainCut { shape: [number, number, number]; tissue: Int8Array; slice?:
 const round3 = (value: number) => Math.round(value * 1e3) / 1e3
 const SLICE_KEYS: readonly string[] = SLICE_SETTING_KEYS
 
-/** Whether the sequence is a 3D one: its `Name` definition contains `3d`. */
-const is3d = (seqText: string) => /^Name\s+\S*3d/im.test(seqText)
+/** Also accept the Name convention used by older test fixtures. */
+const is3d = (seqText: string) => sequenceTags(seqText).volume || /^Name\s+\S*3d/im.test(seqText)
 
 function cutBrain(seqText: string, settings: Record<string, unknown>): BrainCut & { warnings: string[] } {
   const given = parseSliceSettings(settings)
@@ -158,14 +165,106 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
 
 const text = (value: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError } : {}) })
 
+const DWI_PHANTOMS = [
+  { id: 'pelvis_hands', title: 'Fake pelvis', description: 'Stand-in for the DWI pelvis (fake engine).', dims: [16, 16, 1], fov: [0.2, 0.2, 0.004], tissues: ['pz', 'muscle'], hash: 'sha256:fake-pelvis-1' },
+  { id: 'broken', title: 'Broken', description: 'Always fails (test hook).', dims: [1, 1, 1], fov: [0.2, 0.2, 0.003], tissues: [], hash: 'sha256:fake-broken-1' },
+]
+
+/** A fake DWI result: per (b, direction) a disk whose brightness falls as exp(-b D), D = 1.5e-3 mm²/s in the pz disk. */
+async function fakeDwi(args: { seqText: string; seqHash: string; phantom: string; resultKey: string; settings?: Record<string, unknown> | undefined }, ctx: ServerContext): Promise<CallToolResult> {
+  if (!/^[0-9a-f]{64}$/.test(args.resultKey)) return text('resultKey must be 64 lowercase hex digits', true)
+  if (args.phantom === 'broken') return text('engine error: the fake engine failed on purpose', true)
+  if (!DWI_PHANTOMS.some(p => p.id === args.phantom)) return text(`unknown phantom "${args.phantom}"`, true)
+  if (adcLayout(args.seqText) === undefined || /^Name\s+\S*gre/im.test(args.seqText)) return text('no ~90 deg excitation pulse found; the DWI path simulates spin-echo sequences only', true)
+  const settings = args.settings ?? {}
+  const all = [0, 800]
+  const bValues = Array.isArray(settings.bValues) ? (settings.bValues as number[]).toSorted((a, b) => a - b) : all
+  const missing = bValues.filter(b => !all.includes(b))
+  if (missing.length > 0) return text(`b-values ${missing.join(', ')} are not in the sequence; it has 0, 800`, true)
+  const n = 16
+  const groups = bValues.flatMap(b => (b === 0 ? [{ b, dir: 0, direction: [0, 0, 0] }] : [0, 1, 2].map(dir => ({ b, dir, direction: [dir === 0 ? 1 : 0, dir === 1 ? 1 : 0, dir === 2 ? 1 : 0] }))))
+    .map(g => ({ ...g, bComputed: g.b + 0.4, interleaves: 1, shots: 1 }))
+  const D = 1.5e-3 * (0.9 + 0.2 * hashUnit(args.seqHash))
+  const inDisk = (x: number, y: number) => Math.hypot(x - n / 2 + 0.5, y - n / 2 + 0.5) < n / 4
+  const plane = (value: (inside: boolean) => number) => Float32Array.from({ length: n * n }, (_, i) => value(inDisk(i % n, Math.floor(i / n))))
+  const dwi = new Float32Array(groups.length * n * n * 2)
+  const sources = new Float32Array(groups.length * 3 * n * n * 2)
+  // oxlint-disable-next-line no-underscore-dangle -- `_meta` is the MCP wire name.
+  const token = ctx.mcpReq._meta?.progressToken
+  for (const [g, group] of groups.entries()) {
+    if (ctx.mcpReq.signal.aborted) return text('cancelled', true)
+    const p = plane(inside => (inside ? Math.exp(-group.b * D) : 0.1 * Math.exp(-group.b * 1e-3)))
+    for (let i = 0; i < n * n; i++) {
+      dwi[(g * n * n + i) * 2] = p[i]!
+      sources[((g * 3) * n * n + i) * 2] = 0.98 * p[i]!
+      sources[((g * 3 + 1) * n * n + i) * 2] = 0.02 * p[i]!
+    }
+    if (token !== undefined) await ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: g + 1, total: groups.length, message: `b ${group.b} dir ${group.dir}` } })
+    if (DELAY_MS > 0) {
+      try {
+        await sleep(DELAY_MS, ctx.mcpReq.signal)
+      } catch {
+        return text('cancelled', true)
+      }
+    }
+  }
+  const stack = (f: (b: number) => Float32Array) => { const out = new Float32Array(bValues.length * n * n); bValues.forEach((b, i) => out.set(f(b), i * n * n)); return out }
+  const trace = stack(b => plane(inside => (inside ? Math.exp(-b * D) : 0.1 * Math.exp(-b * 1e-3))))
+  const truth = stack(b => plane(inside => (inside ? Math.exp(-b * 1.5e-3) : 0.1 * Math.exp(-b * 1e-3))))
+  const multi = bValues.length > 1
+  const adc = Float32Array.from({ length: 3 * n * n }, (_, i) => (inDisk(i % n, Math.floor(i / n) % n) ? (i < 2 * n * n ? D * 1e3 : 1.5) : 1))
+  const rois = plane(inside => (inside ? 1 : 0))
+  const metrics = bValues.map(b => ({
+    b, roi: 'pz', pixels: Math.round(Math.PI * (n / 4) ** 2), nrmseInFovPct: 1.2, traceInFov: Math.exp(-b * D), traceTotal: Math.exp(-b * D), traceTruth: Math.exp(-b * 1.5e-3), aliasPct: 2,
+    ...(multi ? { adcTotal: D * 1e3, adcInFov: D * 1e3, adcTruth: 1.5 } : {}),
+  }))
+  const shape2 = [n, n]
+  const parts = {
+    dwi: { file: 'dwi.c64', shape: [groups.length, ...shape2], dtype: 'complex64' },
+    sources: { file: 'sources.c64', shape: [groups.length, 3, ...shape2], dtype: 'complex64' },
+    trace: { file: 'trace.f32', shape: [bValues.length, ...shape2], dtype: 'float32' },
+    infov: { file: 'infov.f32', shape: [bValues.length, ...shape2], dtype: 'float32' },
+    truth: { file: 'truth.f32', shape: [bValues.length, ...shape2], dtype: 'float32' },
+    rois: { file: 'rois.f32', shape: shape2, dtype: 'float32' },
+    ...(multi ? { adc: { file: 'adc.f32', shape: [3, ...shape2], dtype: 'float32' } } : {}),
+  }
+  const index = typeof settings.sliceIndex === 'number' ? settings.sliceIndex : 1
+  const reply = {
+    resultKey: args.resultKey, kind: 'dwi', parts,
+    dwi: {
+      bValues, allBValues: all, groups, sources: ['in_fov', 'outer_body', 'hands'], rois: ['pz'], metrics,
+      convention: settings.convention ?? 'siemens_xa', b0: settings.b0 === false ? 'zero' : 'real',
+      sequenceSlice: { positionMm: (index - 1) * 4, index, positionsMm: [-4, 0, 4] },
+      measured: { trS: 0.75, teS: 0.077, teEchoS: 0.077, prepTiS: 0.0086, prepPeriodS: 0.25, dummyShots: 1 },
+      matrix: n, fovMm: 200, kRelativeErrorMax: 2e-5, excAfterCentreGxCycles: 0, shots: 12, shotsWithoutAdc: 0,
+      rf: [{ role: 'prep', flipDeg: null, z0Mm: null, freqHz: -440, selectiveAxes: '' }, { role: 'exc', flipDeg: 90, z0Mm: 0, freqHz: 0, selectiveAxes: 'z' }, { role: 'ref', flipDeg: 180, z0Mm: 0, freqHz: 0, selectiveAxes: 'z' }],
+      phantomVoxels: n * n, fatHz: -440.7,
+    },
+    timing: { simulateMs: groups.length * DELAY_MS }, warnings: [], device: 'cpu', phantomHash: 'sha256:fake-pelvis-1',
+  }
+  const target = join(OUT, args.resultKey)
+  const staging = `${target}.${process.pid}.tmp`
+  await mkdir(staging, { recursive: true })
+  await writeFile(join(staging, 'dwi.c64'), dwi)
+  await writeFile(join(staging, 'sources.c64'), sources)
+  await writeFile(join(staging, 'trace.f32'), trace)
+  await writeFile(join(staging, 'infov.f32'), trace)
+  await writeFile(join(staging, 'truth.f32'), truth)
+  await writeFile(join(staging, 'rois.f32'), rois)
+  if (multi) await writeFile(join(staging, 'adc.f32'), adc)
+  await writeFile(join(staging, 'meta.json'), JSON.stringify({ protocol: 'pulseos.sim/1', ...reply }))
+  await rename(staging, target).catch(() => undefined)
+  return { ...text(JSON.stringify({ resultKey: args.resultKey })), structuredContent: reply }
+}
+
 function createServer(): McpServer {
   const server = new McpServer({ name: 'pulseos-fake-engine', version: '1.0.0' }, { capabilities: { tools: {} } })
   server.registerTool('engine_info', { description: 'Engine info.', inputSchema: z.object({}) }, async () => {
-    const info = { protocol: 'pulseos.sim/1', engine: 'fake', title: 'Fake engine (tests)', version: '1.0.0', engineVersion: '1', device: 'cpu', gpu: null, license: 'MIT' }
+    const info = { protocol: 'pulseos.sim/1', engine: DWI ? 'mrzero-dwi' : 'fake', title: DWI ? 'Fake DWI engine (tests)' : 'Fake engine (tests)', version: '1.0.0', engineVersion: '1', device: 'cpu', gpu: null, license: 'MIT' }
     return { ...text(JSON.stringify(info)), structuredContent: info }
   })
   server.registerTool('list_phantoms', { description: 'Phantoms.', inputSchema: z.object({}) }, async () => {
-    const body = { phantoms: PHANTOMS }
+    const body = { phantoms: DWI ? DWI_PHANTOMS : PHANTOMS }
     return { ...text(JSON.stringify(body)), structuredContent: body }
   })
   server.registerTool('phantom_scout', {
@@ -193,6 +292,7 @@ function createServer(): McpServer {
       params: z.object({ set: z.string(), hash: z.string(), tissues: z.record(z.string(), z.object({ id: z.string(), yaml: z.string() })) }).optional(),
     }),
   }, async (args, ctx): Promise<CallToolResult> => {
+    if (DWI) return fakeDwi(args, ctx)
     if (!/^[0-9a-f]{64}$/.test(args.resultKey)) return text('resultKey must be 64 lowercase hex digits', true)
     if (args.phantom === 'broken') return text('engine error: the fake engine failed on purpose', true)
     if (!PHANTOMS.some(p => p.id === args.phantom)) return text(`unknown phantom "${args.phantom}"`, true)

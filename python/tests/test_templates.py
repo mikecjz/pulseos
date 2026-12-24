@@ -21,14 +21,15 @@ def test_catalogue_lists_existing_recipes_native_first():
     names = [t["name"] for t in CATALOGUE]
     assert len(names) == len(set(names))
     for template in CATALOGUE:
-        assert (RECIPES / f"{template['name']}.py").is_file()
+        assert (RECIPES / f"{template.get('recipe', template['name'])}.py").is_file()
         assert template["title"] and template["description"]
     assert {p.stem for p in RECIPES.glob("pypulseq_*.py")} == {n for n in names if n.startswith("pypulseq_")}
 
 
-@pytest.mark.parametrize("name", [t["name"] for t in CATALOGUE])
-def test_every_template_passes_the_recipe_check_and_builds_without_timing_errors(name):
-    model = build_sequence(load_recipe(*bundled_recipe(name)), PROFILE)
+@pytest.mark.parametrize("template", CATALOGUE, ids=[t["name"] for t in CATALOGUE])
+def test_every_template_passes_the_recipe_check_and_builds_without_timing_errors(template):
+    recipe = template.get("recipe", template["name"])
+    model = build_sequence(load_recipe(*bundled_recipe(recipe)), PROFILE, template.get("params"))
     assert model["blocks"] and model["timing"]["ok"], model["timing"]["errors"][:3]
 
 

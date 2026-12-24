@@ -1,0 +1,6 @@
+water_pool: {f: 1, t1: 0.5, t2: 0.05}
+b0: 3
+gamma: 267.5153
+b0_inhom: 0
+rel_b1: 1
+scale: 1

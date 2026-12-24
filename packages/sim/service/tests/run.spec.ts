@@ -99,7 +99,7 @@ describe('parameter set of a run', () => {
     expect(other.params?.set).toBe('brainweb-3t-gm')
     expect(other.resultKey).not.toBe(first.resultKey)
     expect(other.cached).toBe(false)
-    if (other.kind === 'spectrum' || first.kind === 'spectrum') throw new Error('expected image runs')
+    if (other.kind === 'spectrum' || first.kind === 'spectrum' || other.kind === 'dwi' || first.kind === 'dwi') throw new Error('expected image runs')
     expect(other.stats.tissueMeans).not.toEqual(first.stats.tissueMeans)
     expect(Object.values(other.params!.entries)).toEqual(Array(5).fill('brainweb-3t-gm'))
   })
@@ -107,6 +107,7 @@ describe('parameter set of a run', () => {
   it('stores what the engine reported it applied next to the result', async () => {
     const stored = await succeeded({ phantom: 'tubes' })
     const { meta } = await sim.result(stored.resultKey)
+    expect(stored).toMatchObject({ tissueParams: { 'fat-like': { t1: 0.37, t2: 0.125, pd: 1 } } })
     expect(meta.params).toMatchObject({ set: 'tubes-3t', hash: stored.params!.hash, tissues: { 'fat-like': { entry: 'tubes-3t-fat-like', t1: 0.37, t2: 0.125, pd: 1 } } })
   })
 
@@ -158,7 +159,7 @@ describe('failures name their cause', () => {
   it('a sequence other than gre2d reaches the engine under its own name', async () => {
     const tse = await succeeded({ rev: 2, phantom: 'tubes' })
     expect(tse).toMatchObject({ rev: 2, seq: 'tse-multi-echo' })
-    expect(tse.kind === 'spectrum' ? undefined : tse.grid.nx).toBe(16)
+    expect(tse.kind === 'spectrum' || tse.kind === 'dwi' ? undefined : tse.grid.nx).toBe(16)
   })
 
   it('an engine that rejects the sequence is reported with the revision, the sequence name, the engine and its reason', async () => {
